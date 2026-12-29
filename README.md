@@ -33,7 +33,8 @@ Funciona **100% client-side** (HTML5, CSS3 e Vanilla JS), sem backend e com pers
 ## Privacidade e Segurança
 
 - **100% local:** nenhum extrato bancário, transação ou regra é enviado para servidores externos. Tudo fica armazenado apenas no `localStorage` do seu dispositivo.
-- **Atenção:** nunca faça commit de extratos bancários reais (`.pdf`, `.csv`, `.xlsx`) nem de backups (`.json`) para o repositório.
+- **CSP + SRI:** o `index.html` aplica `Content-Security-Policy` restritivo e verificação criptográfica `integrity` (`sha384`) nas bibliotecas carregadas via CDN (`Chart.js`, `SheetJS`, `PDF.js`).
+- **Proteção de Git (`.gitignore`):** ficheiros `.pdf`, `.csv`, `.xlsx`, `.xls` e `*backup*.json` são ignorados automaticamente para evitar commits acidentais de extratos reais.
 
 ---
 
@@ -41,16 +42,35 @@ Funciona **100% client-side** (HTML5, CSS3 e Vanilla JS), sem backend e com pers
 
 ```text
 extratoLimpo/
-├── index.html        # Estrutura das 3 abas (Resumo, Triagem, Ajustes) e modais
-├── styles.css        # Tema Fintech Dark mobile-first (max-width: 480px)
-├── app.js            # Motor de importação, regras, deduplicação, gráficos e estado
-├── manifest.json     # Manifesto PWA (Android standalone)
-├── sw.js             # Service Worker (cache-first offline)
-├── icons/
-│   ├── icon.svg
-│   ├── icon-192.png
-│   └── icon-512.png
-└── README.md
+├── index.html                   # Estrutura das 3 abas (Resumo, Triagem, Ajustes) e modais
+├── styles.css                   # Tema Fintech Dark mobile-first (max-width: 480px)
+├── engine.js                    # Motor puro (parsers PT, regras, deduplicação, CSV)
+├── app.js                       # Camada de interface, gráficos e persistência localStorage
+├── manifest.json                # Manifesto PWA (Android standalone)
+├── sw.js                        # Service Worker (cache-first offline)
+├── icons/                       # Ícones SVG e PNG (192x192 e 512x512)
+├── tests/
+│   ├── engine.test.js           # Testes unitários (Node.js node:test, zero dependências)
+│   ├── e2e.spec.js              # Testes E2E mobile no navegador (Playwright)
+│   └── fixtures/                # Extratos sintéticos anonimizados para testes
+└── .github/workflows/ci.yml     # CI automático (unitários + E2E em cada push)
+```
+
+---
+
+## Testes Automatizados
+
+```bash
+# Testes unitários (sem instalar dependências — usa Node.js nativo)
+npm run test:unit
+
+# Testes E2E no browser (requer Playwright)
+npm install
+npx playwright install chromium
+npm run test:e2e
+
+# Correr toda a suíte
+npm test
 ```
 
 ---

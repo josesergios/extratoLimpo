@@ -1,88 +1,34 @@
 /* ==========================================================================
-   ExtratoLimpo — Vanilla JS Core Engine (100% Client-Side PWA)
+   ExtratoLimpo — UI Controller & Storage Layer (100% Client-Side PWA)
+   Depends on ./engine.js (window.ExtratoEngine)
    ========================================================================== */
 
 (() => {
   'use strict';
 
-  // ==================== CONSTANTS & CATEGORIES ====================
+  const {
+    CATEGORIES,
+    PENDING_CATEGORY,
+    CATEGORY_MAP,
+    DEFAULT_PT_RULES,
+    normalizeText,
+    suggestRuleKeyword,
+    generateTxHash,
+    formatDatePT,
+    matchRule,
+    detectSpreadsheetMapping,
+    extractSpreadsheetCandidates,
+    parsePDFTextLines,
+    buildCSVContent
+  } = window.ExtratoEngine;
+
+  // ==================== CONSTANTS ====================
   const STORAGE_KEYS = {
     TX: 'extratolimpo_transactions_v1',
     RULES: 'extratolimpo_rules_v1',
     GOAL: 'extratolimpo_monthly_goal_v1',
     INIT: 'extratolimpo_initialized_v1'
   };
-
-  const CATEGORIES = [
-    { id: 'Alimentação', label: 'Alimentação', icon: '🛒', color: '#10B981' },
-    { id: 'Transporte',  label: 'Transporte',  icon: '🚗', color: '#3B82F6' },
-    { id: 'Casa',        label: 'Casa',        icon: '🏠', color: '#F97316' },
-    { id: 'Lazer',       label: 'Lazer',       icon: '🎬', color: '#A855F7' },
-    { id: 'Saúde',       label: 'Saúde',       icon: '💊', color: '#EC4899' },
-    { id: 'Assinaturas', label: 'Assinaturas', icon: '🔁', color: '#06B6D4' },
-    { id: 'Outros',      label: 'Outros',      icon: '📦', color: '#71717A' }
-  ];
-
-  const PENDING_CATEGORY = 'Pendente';
-
-  const CATEGORY_MAP = Object.fromEntries(CATEGORIES.map((c) => [c.id, c]));
-  CATEGORY_MAP[PENDING_CATEGORY] = {
-    id: PENDING_CATEGORY,
-    label: 'Outros/Pendente',
-    icon: '⏳',
-    color: '#F59E0B'
-  };
-
-  const DEFAULT_PT_RULES = [
-    // Alimentação
-    { keyword: 'continente', category: 'Alimentação' },
-    { keyword: 'pingo doce', category: 'Alimentação' },
-    { keyword: 'lidl', category: 'Alimentação' },
-    { keyword: 'mercadona', category: 'Alimentação' },
-    { keyword: 'aldi', category: 'Alimentação' },
-    { keyword: 'auchan', category: 'Alimentação' },
-    { keyword: 'intermarche', category: 'Alimentação' },
-    { keyword: 'mini preco', category: 'Alimentação' },
-    { keyword: 'uber eats', category: 'Alimentação' },
-    { keyword: 'glovo', category: 'Alimentação' },
-    // Transporte
-    { keyword: 'via verde', category: 'Transporte' },
-    { keyword: 'galp', category: 'Transporte' },
-    { keyword: 'repsol', category: 'Transporte' },
-    { keyword: 'bp', category: 'Transporte' },
-    { keyword: 'prio', category: 'Transporte' },
-    { keyword: 'cepsa', category: 'Transporte' },
-    { keyword: 'cp', category: 'Transporte' },
-    { keyword: 'metro', category: 'Transporte' },
-    { keyword: 'uber', category: 'Transporte' },
-    { keyword: 'bolt', category: 'Transporte' },
-    // Casa
-    { keyword: 'edp', category: 'Casa' },
-    { keyword: 'endesa', category: 'Casa' },
-    { keyword: 'goldenergy', category: 'Casa' },
-    { keyword: 'iberdrola', category: 'Casa' },
-    { keyword: 'meo', category: 'Casa' },
-    { keyword: 'nos', category: 'Casa' },
-    { keyword: 'vodafone', category: 'Casa' },
-    { keyword: 'digi', category: 'Casa' },
-    { keyword: 'aguas', category: 'Casa' },
-    { keyword: 'ikea', category: 'Casa' },
-    { keyword: 'leroy merlin', category: 'Casa' },
-    // Saúde
-    { keyword: 'farmacia', category: 'Saúde' },
-    { keyword: 'wells', category: 'Saúde' },
-    { keyword: 'cuf', category: 'Saúde' },
-    { keyword: 'lusiadas', category: 'Saúde' },
-    { keyword: 'luz saude', category: 'Saúde' },
-    // Assinaturas
-    { keyword: 'spotify', category: 'Assinaturas' },
-    { keyword: 'netflix', category: 'Assinaturas' },
-    { keyword: 'google', category: 'Assinaturas' },
-    { keyword: 'apple', category: 'Assinaturas' },
-    { keyword: 'amazon', category: 'Assinaturas' },
-    { keyword: 'openai', category: 'Assinaturas' },
-    { keyword: 'claude', category: 'Assinaturas' }
-  ];
 
   const MONTH_NAMES_PT = [
     'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
@@ -100,7 +46,6 @@
     selectedMonth: now.getMonth(), // 0-indexed
     categoryFilter: null,
     chart: null,
-    // Import preview session
     importSession: {
       fileName: '',
       fileType: '',
@@ -111,67 +56,9 @@
     }
   };
 
-  // ==================== DOM CACHE ====================
+  // ==================== DOM HELPERS ====================
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
-
-  // ==================== UTILITIES ====================
-  function normalizeText(str) {
-    return String(str || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  function cleanBankDescription(raw) {
-    if (!raw) return 'Sem descrição';
-    let s = String(raw).trim();
-    // Remove common Portuguese bank statement prefixes (Novo Banco / Multibanco / POS)
-    s = s
-      .replace(/^(compra\s+c\.?\s*deb\.?|compra\s+mb|pag\.?\s*serv\.?|pagamento\s+servicos|tpa|pos|mb\s+way|mbway|deb\.?\s*dir\.?|debito\s+direto|transf\.?\s*sepa|transferencia)\s*[-:/]?\s*/i, '')
-      .replace(/\b\d{4}\*+\d{4}\b/g, '')
-      .replace(/\bcartao\s*\*?\d+\b/gi, '')
-      .replace(/\b\d{2}[/-]\d{2}[/-]\d{2,4}\b/g, '')
-      .replace(/\s{2,}/g, ' ')
-      .trim();
-
-    if (!s) s = String(raw).trim();
-    // Format ALL CAPS descriptions nicely while keeping short acronyms
-    if (s === s.toUpperCase() && s.length > 4) {
-      s = s
-        .toLowerCase()
-        .replace(/(^|\s)\S/g, (ch) => ch.toUpperCase());
-    }
-    return s;
-  }
-
-  function suggestRuleKeyword(description) {
-    const norm = normalizeText(cleanBankDescription(description));
-    if (!norm) return '';
-    // Trim common trailing location / legal suffixes without breaking interior words
-    const trailingNoise = new Set(['lda', 'sa', 'unipessoal', 'portugal', 'lisboa', 'porto', 'coimbra', 'braga', 'faro', 'loja', 'online', 'pt', 'eur']);
-    const tokens = norm.split(' ').filter(Boolean);
-    while (tokens.length > 1 && (trailingNoise.has(tokens[tokens.length - 1]) || /^\d+$/.test(tokens[tokens.length - 1]))) {
-      tokens.pop();
-    }
-    return tokens.slice(0, 3).join(' ').slice(0, 32).trim();
-  }
-
-  function generateTxHash(dateISO, amount, description) {
-    const cents = Math.round(Math.abs(Number(amount) || 0) * 100);
-    const normDesc = normalizeText(description).slice(0, 64);
-    const payload = `${dateISO}|${cents}|${normDesc}`;
-    // Deterministic FNV-1a 32-bit hash (fast, zero-dependency)
-    let h = 2166136261;
-    for (let i = 0; i < payload.length; i++) {
-      h ^= payload.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return 'h_' + (h >>> 0).toString(36);
-  }
 
   function generateId() {
     return 'tx_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
@@ -185,12 +72,6 @@
       minimumFractionDigits: 2,
       maximumFractionDigits: 2
     }).format(val);
-  }
-
-  function formatDatePT(isoDate) {
-    if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate || '';
-    const [y, m, d] = isoDate.split('-');
-    return `${d}/${m}/${y}`;
   }
 
   function todayISO() {
@@ -208,37 +89,6 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
-  }
-
-  function escapeRegex(str) {
-    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
-  // ==================== RULES ENGINE ====================
-  function matchRule(description, rules = state.rules) {
-    const normDesc = normalizeText(description);
-    if (!normDesc) return null;
-
-    // Sort longer/more specific keywords first (e.g., "uber eats" before "uber")
-    const sorted = [...rules].sort((a, b) => b.keyword.length - a.keyword.length);
-
-    for (const rule of sorted) {
-      const kw = normalizeText(rule.keyword);
-      if (!kw) continue;
-
-      if (kw.length <= 3) {
-        // Short keywords (bp, cp, nos, edp, meo) require word boundaries
-        const re = new RegExp(`(?:^|\\s)${escapeRegex(kw)}(?:$|\\s)`, 'i');
-        if (re.test(normDesc)) return rule.category;
-      } else {
-        if (normDesc.includes(kw)) return rule.category;
-      }
-    }
-    return null;
-  }
-
-  function categorizeDescription(description) {
-    return matchRule(description) || PENDING_CATEGORY;
   }
 
   function addOrUpdateRule(keyword, category) {
@@ -336,97 +186,6 @@
     }, duration);
   }
 
-  // ==================== DATE & NUMBER PARSERS (PT / NOVO BANCO) ====================
-  function parseDateFlexible(raw) {
-    if (raw === null || raw === undefined || raw === '') return null;
-
-    // Excel serial date number
-    if (typeof raw === 'number' && raw > 25000 && raw < 80000) {
-      const utcDays = Math.floor(raw - 25569);
-      const d = new Date(utcDays * 86400 * 1000);
-      if (!isNaN(d.getTime())) {
-        const y = d.getUTCFullYear();
-        const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-        const day = String(d.getUTCDate()).padStart(2, '0');
-        return `${y}-${m}-${day}`;
-      }
-    }
-
-    if (raw instanceof Date && !isNaN(raw.getTime())) {
-      const y = raw.getFullYear();
-      const m = String(raw.getMonth() + 1).padStart(2, '0');
-      const day = String(raw.getDate()).padStart(2, '0');
-      return `${y}-${m}-${day}`;
-    }
-
-    const s = String(raw).trim();
-    // YYYY-MM-DD
-    let match = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
-    if (match) {
-      const [, y, m, d] = match;
-      return validateISODate(Number(y), Number(m), Number(d));
-    }
-    // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
-    match = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/);
-    if (match) {
-      let [, d, m, y] = match;
-      let year = Number(y);
-      if (year < 100) year += 2000;
-      return validateISODate(year, Number(m), Number(d));
-    }
-    return null;
-  }
-
-  function validateISODate(y, m, d) {
-    if (y < 2000 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
-    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-  }
-
-  function parseEuroNumber(raw) {
-    if (typeof raw === 'number' && !isNaN(raw)) return raw;
-    if (raw === null || raw === undefined) return NaN;
-
-    let s = String(raw)
-      .replace(/[€EUR\s\u00A0]/gi, '')
-      .replace(/−/g, '-')
-      .trim();
-
-    if (!s) return NaN;
-
-    // Handle trailing minus (e.g. "45,20-")
-    let negative = false;
-    if (s.endsWith('-')) {
-      negative = true;
-      s = s.slice(0, -1);
-    } else if (s.startsWith('-')) {
-      negative = true;
-      s = s.slice(1);
-    } else if (s.startsWith('(') && s.endsWith(')')) {
-      negative = true;
-      s = s.slice(1, -1);
-    }
-
-    // European format: 1.234,56 -> 1234.56
-    if (s.includes(',') && s.includes('.')) {
-      if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
-        s = s.replace(/\./g, '').replace(',', '.');
-      } else {
-        s = s.replace(/,/g, '');
-      }
-    } else if (s.includes(',')) {
-      const parts = s.split(',');
-      if (parts.length === 2 && parts[1].length <= 2) {
-        s = parts[0].replace(/\./g, '') + '.' + parts[1];
-      } else {
-        s = s.replace(/,/g, '');
-      }
-    }
-
-    const num = Number(s);
-    if (isNaN(num)) return NaN;
-    return negative ? -Math.abs(num) : num;
-  }
-
   // ==================== FILE IMPORT ENGINE (CSV / XLSX / PDF) ====================
   async function handleFileUpload(file) {
     if (!file) return;
@@ -455,7 +214,6 @@
     let workbook;
 
     if (ext === 'csv') {
-      // Decode UTF-8 or Latin-1 cleanly for Portuguese accented characters
       let text = new TextDecoder('utf-8').decode(buffer);
       if (text.includes('\uFFFD')) {
         text = new TextDecoder('iso-8859-1').decode(buffer);
@@ -469,112 +227,43 @@
     const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
     const rows = window.XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '', raw: true });
 
-    // Remove completely empty rows
     const nonEmpty = rows.filter((r) => Array.isArray(r) && r.some((cell) => String(cell).trim() !== ''));
     if (nonEmpty.length < 2) {
       throw new Error('O ficheiro não contém linhas suficientes.');
     }
 
-    // Auto-detect header row (Novo Banco XLSX/CSV often has account metadata in the first 5-10 rows)
-    let headerIdx = 0;
-    for (let i = 0; i < Math.min(20, nonEmpty.length); i++) {
-      const joined = normalizeText(nonEmpty[i].join(' '));
-      if (
-        (joined.includes('data') && (joined.includes('desc') || joined.includes('movimento') || joined.includes('montante') || joined.includes('debito') || joined.includes('valor')))
-      ) {
-        headerIdx = i;
-        break;
-      }
-    }
-
-    const headerRow = nonEmpty[headerIdx].map((h, idx) => String(h || '').trim() || `Coluna ${idx + 1}`);
-    const dataRows = nonEmpty.slice(headerIdx + 1);
+    const detected = detectSpreadsheetMapping(nonEmpty);
 
     state.importSession = {
       fileName: file.name,
       fileType: ext,
-      rawRows: dataRows,
-      headers: headerRow,
-      headerRowIndex: headerIdx,
+      rawRows: detected.dataRows,
+      headers: detected.headers,
+      headerRowIndex: detected.headerIdx,
       candidates: []
     };
 
-    // Guess columns
-    const normHeaders = headerRow.map((h) => normalizeText(h));
-    let dateCol = normHeaders.findIndex((h) => h.includes('data mov') || h === 'data' || h.includes('data'));
-    let descCol = normHeaders.findIndex((h) => h.includes('descritivo') || h.includes('descricao') || h.includes('movimento') || h.includes('estabelecimento'));
-    let debitCol = normHeaders.findIndex((h) => h.includes('debito') || h.includes('saida'));
-    let amountCol = debitCol !== -1
-      ? debitCol
-      : normHeaders.findIndex((h) => h.includes('montante') || h.includes('valor') || h.includes('importancia') || h.includes('quantia'));
-
-    if (dateCol === -1) dateCol = 0;
-    if (descCol === -1) descCol = Math.min(1, headerRow.length - 1);
-    if (amountCol === -1) amountCol = Math.min(2, headerRow.length - 1);
-
-    // Determine default sign mode
-    let defaultMode = 'negative';
-    if (debitCol !== -1) {
-      // Check if debit column has positive numbers
-      const sampleNums = dataRows.slice(0, 20).map((r) => parseEuroNumber(r[debitCol])).filter((n) => !isNaN(n) && n !== 0);
-      if (sampleNums.length > 0 && sampleNums.every((n) => n > 0)) {
-        defaultMode = 'positive';
-      }
-    } else {
-      const sampleNums = dataRows.slice(0, 20).map((r) => parseEuroNumber(r[amountCol])).filter((n) => !isNaN(n) && n !== 0);
-      if (sampleNums.length > 0 && !sampleNums.some((n) => n < 0)) {
-        defaultMode = 'positive';
-      }
-    }
-
-    openImportModal(true, { dateCol, descCol, amountCol, mode: defaultMode });
+    openImportModal(true, {
+      dateCol: detected.dateCol,
+      descCol: detected.descCol,
+      amountCol: detected.amountCol,
+      mode: detected.mode
+    });
   }
 
   function rebuildCandidatesFromMapping() {
-    const { rawRows } = state.importSession;
-    const dateCol = Number($('#map-date').value);
-    const descCol = Number($('#map-desc').value);
-    const amountCol = Number($('#map-amount').value);
-    const mode = $('#map-mode').value;
-
     const existingHashes = new Set(state.transactions.map((t) => t.hash));
-    const batchHashes = new Set();
-    const candidates = [];
-
-    for (const row of rawRows) {
-      const dateISO = parseDateFlexible(row[dateCol]);
-      const rawDesc = String(row[descCol] || '').trim();
-      const num = parseEuroNumber(row[amountCol]);
-
-      if (!dateISO || !rawDesc || isNaN(num) || num === 0) continue;
-
-      // Ignore summary/balance lines
-      const normRaw = normalizeText(rawDesc);
-      if (/^(saldo|transporte|total)/.test(normRaw)) continue;
-
-      if (mode === 'negative' && num > 0) continue;
-      if (mode === 'positive' && num < 0) continue;
-
-      const amount = Math.round(Math.abs(num) * 100) / 100;
-      const cleanDesc = cleanBankDescription(rawDesc);
-      const hash = generateTxHash(dateISO, amount, cleanDesc);
-      const isDuplicate = existingHashes.has(hash) || batchHashes.has(hash);
-      batchHashes.add(hash);
-
-      const category = categorizeDescription(cleanDesc);
-      candidates.push({
-        selected: !isDuplicate,
-        isDuplicate,
-        date: dateISO,
-        description: cleanDesc,
-        rawDescription: rawDesc,
-        amount,
-        category,
-        hash
-      });
-    }
-
-    state.importSession.candidates = candidates;
+    state.importSession.candidates = extractSpreadsheetCandidates(
+      state.importSession.rawRows,
+      {
+        dateCol: Number($('#map-date').value),
+        descCol: Number($('#map-desc').value),
+        amountCol: Number($('#map-amount').value),
+        mode: $('#map-mode').value
+      },
+      state.rules,
+      existingHashes
+    );
     renderImportPreview();
   }
 
@@ -588,14 +277,12 @@
 
     const buffer = await file.arrayBuffer();
     const pdf = await window.pdfjsLib.getDocument({ data: buffer }).promise;
-
     const lines = [];
 
     for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
       const page = await pdf.getPage(pageNum);
       const content = await page.getTextContent();
 
-      // Group text items into visual lines by Y coordinate
       const rowsByY = [];
       for (const item of content.items) {
         const str = (item.str || '').trim();
@@ -611,7 +298,6 @@
         line.items.push({ x, str });
       }
 
-      // Sort top-to-bottom (higher Y first in PDF coordinates), then left-to-right
       rowsByY.sort((a, b) => b.y - a.y);
       for (const row of rowsByY) {
         row.items.sort((a, b) => a.x - b.x);
@@ -621,83 +307,7 @@
     }
 
     const existingHashes = new Set(state.transactions.map((t) => t.hash));
-    const batchHashes = new Set();
-    const candidates = [];
-
-    // Pattern for Novo Banco PT and standard Portuguese bank PDFs:
-    // Starts with DD/MM/YYYY or DD-MM-YYYY (optionally followed by a second value date)
-    const dateStartRegex = /^(\d{2}[/-]\d{2}[/-]\d{2,4})(?:\s+\d{2}[/-]\d{2}[/-]\d{2,4})?\s+(.+)$/;
-    // European money tokens: -45,20 | 1.234,56 | 45,20-
-    const amountTokenRegex = /(?:-?\d{1,3}(?:\.\d{3})*,\d{2}-?|-?\d+,\d{2}-?)/g;
-    const ignoreLineRegex = /(saldo\s+(anterior|final|contabilistico|disponivel)|transporte|total\s+(debitos|creditos)|iban|pagina\s+\d|extrato\s+integrado|novo\s+banco|data\s+mov)/i;
-
-    for (const line of lines) {
-      if (ignoreLineRegex.test(normalizeText(line))) continue;
-
-      const m = line.match(dateStartRegex);
-      if (!m) continue;
-
-      const dateISO = parseDateFlexible(m[1]);
-      if (!dateISO) continue;
-
-      const rest = m[2];
-      const moneyMatches = [...rest.matchAll(amountTokenRegex)];
-      if (moneyMatches.length === 0) continue;
-
-      // Determine which numeric token is the debit (ignoring trailing running balance)
-      let chosenMatch = null;
-      let chosenVal = NaN;
-
-      if (moneyMatches.length >= 2) {
-        // Typically: [transaction amount, running balance]
-        // Prefer an explicitly negative token if present among non-balance tokens
-        const candidateMatches = moneyMatches.slice(0, moneyMatches.length - 1);
-        const negMatch = candidateMatches.find((tok) => parseEuroNumber(tok[0]) < 0);
-        if (negMatch) {
-          chosenMatch = negMatch;
-          chosenVal = parseEuroNumber(negMatch[0]);
-        } else {
-          // If no minus sign, check if line looks like a debit/purchase (skip credits like "vencimento", "transf recebida")
-          const firstCandidate = candidateMatches[candidateMatches.length - 1];
-          const val = parseEuroNumber(firstCandidate[0]);
-          const normRest = normalizeText(rest);
-          const looksLikeCredit = /(credito|vencimento|ordenado|juros|reembolso|devolucao|transf\s+receb)/.test(normRest);
-          if (!looksLikeCredit && val > 0) {
-            chosenMatch = firstCandidate;
-            chosenVal = -val;
-          }
-        }
-      } else {
-        const single = moneyMatches[0];
-        const val = parseEuroNumber(single[0]);
-        if (val < 0) {
-          chosenMatch = single;
-          chosenVal = val;
-        }
-      }
-
-      if (!chosenMatch || isNaN(chosenVal) || chosenVal === 0) continue;
-
-      const rawDesc = rest.slice(0, chosenMatch.index).trim();
-      if (!rawDesc || rawDesc.length < 2) continue;
-
-      const amount = Math.round(Math.abs(chosenVal) * 100) / 100;
-      const cleanDesc = cleanBankDescription(rawDesc);
-      const hash = generateTxHash(dateISO, amount, cleanDesc);
-      const isDuplicate = existingHashes.has(hash) || batchHashes.has(hash);
-      batchHashes.add(hash);
-
-      candidates.push({
-        selected: !isDuplicate,
-        isDuplicate,
-        date: dateISO,
-        description: cleanDesc,
-        rawDescription: rawDesc,
-        amount,
-        category: categorizeDescription(cleanDesc),
-        hash
-      });
-    }
+    const candidates = parsePDFTextLines(lines, state.rules, existingHashes);
 
     state.importSession = {
       fileName: file.name,
@@ -798,7 +408,6 @@
       return;
     }
 
-    // Remove sample transactions automatically on first real import if user kept them
     const newRecords = toImport.map((c) => ({
       id: generateId(),
       date: c.date,
@@ -813,7 +422,6 @@
     state.transactions.push(...newRecords);
     saveState();
 
-    // Jump month view to the most recent imported transaction's month
     const latestDate = toImport.map((c) => c.date).sort().pop();
     if (latestDate) {
       const [y, m] = latestDate.split('-').map(Number);
@@ -843,7 +451,6 @@
   function renderResumo() {
     $('#btn-current-month').textContent = `${MONTH_NAMES_PT[state.selectedMonth]} ${state.selectedYear}`;
 
-    // Sample banner visibility
     const hasSamples = state.transactions.some((tx) => tx.isSample);
     $('#sample-banner').classList.toggle('hidden', !hasSamples);
 
@@ -853,7 +460,6 @@
     $('#month-total').textContent = formatEuro(total);
     $('#month-tx-count').textContent = `${monthTxs.length} ${monthTxs.length === 1 ? 'gasto' : 'gastos'}`;
 
-    // Goal progress
     const goal = state.monthlyGoal || 800;
     const pct = Math.round((total / goal) * 100);
     const barPct = Math.min(100, pct);
@@ -877,10 +483,8 @@
       remainingEl.textContent = `Excedido em ${formatEuro(total - goal)}`;
     }
 
-    // Category aggregation for Chart.js
     renderChart(monthTxs, total);
 
-    // Filter bar
     const filterBar = $('#filter-bar');
     if (state.categoryFilter) {
       const catObj = CATEGORY_MAP[state.categoryFilter] || CATEGORY_MAP.Outros;
@@ -890,7 +494,6 @@
       filterBar.classList.add('hidden');
     }
 
-    // Filtered transaction list
     const displayed = state.categoryFilter
       ? monthTxs.filter((tx) => tx.category === state.categoryFilter)
       : monthTxs;
@@ -969,7 +572,6 @@
         meta: CATEGORY_MAP[catId] || CATEGORY_MAP.Outros
       }));
 
-    // Update center label
     if (state.categoryFilter) {
       const found = entries.find((e) => e.catId === state.categoryFilter);
       if (found) {
@@ -985,7 +587,6 @@
       $('#chart-center-cat').textContent = 'Total';
     }
 
-    // Legend buttons (clickable to filter)
     legendEl.innerHTML = entries
       .slice(0, 5)
       .map((e) => {
@@ -1069,7 +670,6 @@
       .filter((tx) => tx.category === PENDING_CATEGORY)
       .sort((a, b) => (a.date < b.date ? 1 : -1));
 
-    // Update badge on bottom nav
     const badge = $('#nav-triage-badge');
     if (pending.length > 0) {
       badge.textContent = pending.length > 99 ? '99+' : String(pending.length);
@@ -1144,7 +744,6 @@
 
     if (createRule && cleanKw.length >= 2) {
       addOrUpdateRule(cleanKw, category);
-      // Immediately apply rule to any other pending items matching it
       for (const other of state.transactions) {
         if (other.id !== tx.id && other.category === PENDING_CATEGORY) {
           const matched = matchRule(other.description, [{ keyword: cleanKw, category }]);
@@ -1209,19 +808,7 @@
       return;
     }
 
-    const header = ['Data', 'Descrição', 'Categoria', 'Valor (EUR)'];
-    const sorted = [...state.transactions].sort((a, b) => (a.date < b.date ? 1 : -1));
-    const lines = [header.join(';')];
-
-    for (const tx of sorted) {
-      const safeDesc = `"${String(tx.description || '').replace(/"/g, '""')}"`;
-      const catLabel = (CATEGORY_MAP[tx.category] || CATEGORY_MAP.Outros).label;
-      const euroVal = (-Math.abs(Number(tx.amount) || 0)).toFixed(2).replace('.', ',');
-      lines.push([formatDatePT(tx.date), safeDesc, catLabel, euroVal].join(';'));
-    }
-
-    // UTF-8 with BOM for Portuguese Excel compatibility
-    const csvContent = '\uFEFF' + lines.join('\r\n');
+    const csvContent = buildCSVContent(state.transactions);
     downloadBlob(
       new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }),
       `extratolimpo-${todayISO()}.csv`
@@ -1313,7 +900,6 @@
       btn.setAttribute('aria-selected', String(active));
     });
 
-    // Show month bar & FAB primarily on Resumo
     $('#month-bar').classList.toggle('hidden', tabName !== 'resumo');
     $('#fab-add').classList.toggle('hidden', tabName !== 'resumo');
   }
@@ -1334,12 +920,10 @@
 
   // ==================== EVENT LISTENERS ====================
   function bindEvents() {
-    // Bottom Navigation
     $$('.nav-item').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
 
-    // Month Selector
     $('#btn-prev-month').addEventListener('click', () => {
       state.selectedMonth--;
       if (state.selectedMonth < 0) {
@@ -1368,7 +952,6 @@
       renderResumo();
     });
 
-    // Import Statement Button
     $('#btn-import-trigger').addEventListener('click', () => {
       $('#file-import-input').value = '';
       $('#file-import-input').click();
@@ -1376,15 +959,14 @@
 
     $('#file-import-input').addEventListener('change', (e) => {
       const file = e.target.files?.[0];
+      e.target.value = '';
       if (file) handleFileUpload(file);
     });
 
-    // Column Mapping live updates
     ['#map-date', '#map-desc', '#map-amount', '#map-mode'].forEach((sel) => {
       $(sel).addEventListener('change', rebuildCandidatesFromMapping);
     });
 
-    // Import Preview checkboxes
     $('#import-preview-list').addEventListener('change', (e) => {
       const cb = e.target.closest('input[data-preview-idx]');
       if (!cb) return;
@@ -1397,7 +979,6 @@
 
     $('#btn-confirm-import').addEventListener('click', confirmImport);
 
-    // Clear Sample Data
     $('#btn-clear-samples').addEventListener('click', () => {
       state.transactions = state.transactions.filter((tx) => !tx.isSample);
       saveState();
@@ -1405,7 +986,6 @@
       showToast('Lançamentos de exemplo removidos.', 'info');
     });
 
-    // Chart Legend click to filter
     $('#chart-legend').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-filter-cat]');
       if (!btn) return;
@@ -1419,7 +999,6 @@
       renderResumo();
     });
 
-    // Transaction List Edit / Delete
     $('#tx-list').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-action]');
       if (!btn) return;
@@ -1437,10 +1016,8 @@
       }
     });
 
-    // FAB Manual Entry
     $('#fab-add').addEventListener('click', () => openTransactionModal(null));
 
-    // Save Transaction Form
     $('#form-transaction').addEventListener('submit', (e) => {
       e.preventDefault();
       const id = $('#tx-id').value;
@@ -1477,7 +1054,6 @@
         };
         state.transactions.push(newTx);
 
-        // Switch to that transaction's month so user sees it immediately
         const [y, m] = date.split('-').map(Number);
         state.selectedYear = y;
         state.selectedMonth = m - 1;
@@ -1489,7 +1065,6 @@
       renderAll();
     });
 
-    // Edit Monthly Goal
     $('#btn-edit-goal').addEventListener('click', () => {
       $('#goal-input').value = String(state.monthlyGoal);
       openModal('modal-goal');
@@ -1510,7 +1085,6 @@
       showToast(`Meta mensal atualizada para ${formatEuro(state.monthlyGoal)}.`, 'success');
     });
 
-    // Triagem category chip clicks
     $('#triage-list').addEventListener('click', (e) => {
       const chip = e.target.closest('[data-triage-tx]');
       if (!chip) return;
@@ -1520,7 +1094,6 @@
       handleTriageCategorize(txId, cat, card);
     });
 
-    // Settings: Add Rule
     $('#form-add-rule').addEventListener('submit', (e) => {
       e.preventDefault();
       const kw = $('#rule-keyword-input').value.trim();
@@ -1528,7 +1101,6 @@
       if (!kw) return;
 
       addOrUpdateRule(kw, cat);
-      // Apply immediately to pending items
       let updated = 0;
       for (const tx of state.transactions) {
         if (tx.category === PENDING_CATEGORY && matchRule(tx.description, [{ keyword: kw, category: cat }])) {
@@ -1547,7 +1119,6 @@
       );
     });
 
-    // Settings: Search & Delete Rule
     $('#rule-search-input').addEventListener('input', renderAjustes);
 
     $('#rules-list').addEventListener('click', (e) => {
@@ -1560,7 +1131,6 @@
       showToast(`Regra "${kw}" removida.`, 'info');
     });
 
-    // Settings: Reset PT Default Rules
     $('#btn-reset-rules').addEventListener('click', () => {
       if (!confirm('Repor todas as regras padrão de Portugal?')) return;
       state.rules = DEFAULT_PT_RULES.map((r) => ({ ...r }));
@@ -1569,7 +1139,6 @@
       showToast('Regras padrão de Portugal repostas.', 'success');
     });
 
-    // Settings: Export / Backup / Import / Clear
     $('#btn-export-csv').addEventListener('click', exportCSV);
     $('#btn-backup-json').addEventListener('click', exportBackupJSON);
 
@@ -1592,7 +1161,6 @@
       showToast('Todos os lançamentos foram apagados.', 'info');
     });
 
-    // Modal Close Handlers (button + backdrop + Escape)
     $$('[data-close-modal]').forEach((btn) => {
       btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
     });

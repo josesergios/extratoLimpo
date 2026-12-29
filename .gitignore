@@ -1,0 +1,22 @@
+# Never commit personal bank statements or backups
+*.pdf
+*.csv
+*.xlsx
+*.xls
+*backup*.json
+*extrato*
+
+# Allow synthetic anonymized test fixtures only
+!tests/fixtures/
+!tests/fixtures/**
+
+# Node / Playwright test artifacts
+node_modules/
+test-results/
+playwright-report/
+blob-report/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log

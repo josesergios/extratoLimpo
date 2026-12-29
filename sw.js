@@ -1,9 +1,10 @@
-const CACHE_NAME = 'extratolimpo-v2';
+const CACHE_NAME = 'extratolimpo-v3';
 
 const CORE_ASSETS = [
   './',
   './index.html',
   './styles.css',
+  './engine.js',
   './app.js',
   './manifest.json',
   './icons/icon.svg',
