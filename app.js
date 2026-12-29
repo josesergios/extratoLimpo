@@ -18,7 +18,7 @@
     matchRule,
     detectSpreadsheetMapping,
     extractSpreadsheetCandidates,
-    parsePDFTextLines,
+    parsePDFStructuredPages,
     buildCSVContent
   } = window.ExtratoEngine;
 
@@ -277,37 +277,23 @@
 
     const buffer = await file.arrayBuffer();
     const pdf = await window.pdfjsLib.getDocument({ data: buffer }).promise;
-    const lines = [];
+    const pages = [];
 
     for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
       const page = await pdf.getPage(pageNum);
       const content = await page.getTextContent();
-
-      const rowsByY = [];
-      for (const item of content.items) {
-        const str = (item.str || '').trim();
-        if (!str) continue;
-        const x = item.transform[4];
-        const y = item.transform[5];
-
-        let line = rowsByY.find((l) => Math.abs(l.y - y) < 3.2);
-        if (!line) {
-          line = { y, items: [] };
-          rowsByY.push(line);
-        }
-        line.items.push({ x, str });
-      }
-
-      rowsByY.sort((a, b) => b.y - a.y);
-      for (const row of rowsByY) {
-        row.items.sort((a, b) => a.x - b.x);
-        const text = row.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim();
-        if (text) lines.push(text);
-      }
+      const items = content.items
+        .filter((it) => it && typeof it.str === 'string' && it.str.trim() !== '')
+        .map((it) => ({
+          x: it.transform[4],
+          y: it.transform[5],
+          str: it.str
+        }));
+      pages.push(items);
     }
 
     const existingHashes = new Set(state.transactions.map((t) => t.hash));
-    const candidates = parsePDFTextLines(lines, state.rules, existingHashes);
+    const candidates = parsePDFStructuredPages(pages, state.rules, existingHashes);
 
     state.importSession = {
       fileName: file.name,

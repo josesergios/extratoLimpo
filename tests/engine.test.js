@@ -187,6 +187,95 @@ describe('PDF line parser (Novo Banco PT patterns)', () => {
     assert.equal(parsed[2].amount, 28.5);
     assert.equal(parsed[2].category, engine.PENDING_CATEGORY);
   });
+
+  it('parses real Novo Banco Extrato Integrado structured PDF (DD.MM.YY, 2-line desc, Débito vs Crédito X-columns, repeated same-day debits)', () => {
+    const row = (y, cols) => cols.map(([x, str]) => ({ x, y, str }));
+
+    const page1 = [
+      ...row(760, [[40, 'POSIÇÃO FINANCEIRA (consulte em detalhe nas páginas seguintes)']]),
+      ...row(720, [[40, 'Depósitos à Ordem'], [240, '-1.831,12']]),
+      ...row(680, [[40, 'TOTAL'], [240, '-1.831,12']]),
+      ...row(60, [[200, 'O Novo Banco, S.A. é uma entidade detida pelo BPCE S.A.']]),
+      ...row(40, [[430, 'Extrato Integrado nº 12/2026'], [520, 'Página 1|8']])
+    ];
+
+    // Column X geometry matching Novo Banco Extrato Integrado:
+    // Data=30, DataValor=75, Descritivo=120, Débito=365, Crédito=445, Saldo=520
+    const page2 = [
+      ...row(780, [[30, 'MOVIMENTOS DE CONTA']]),
+      ...row(755, [[30, 'CONTA 100% DUPLA VANTAGEM DO nº 0000 de 05.11.2026 a 05.12.2026']]),
+      ...row(735, [[30, 'Data'], [75, 'Data Valor'], [120, 'Descritivo'], [365, 'Débito'], [445, 'Crédito'], [520, 'Saldo (Euros)']]),
+      ...row(715, [[30, '05.11.26'], [120, 'SALDO ANTERIOR'], [520, '-988,58']]),
+
+      // Two identical 0,30 purchases on the same day (must BOTH be imported, not dropped!)
+      ...row(695, [[30, '06.11.26'], [75, '04.11.26'], [120, 'Compra Mb Cartão ****171* A Super 2000'], [375, '0,30'], [520, '-988,88']]),
+      ...row(684, [[120, 'Vale De S']]),
+      ...row(668, [[30, '06.11.26'], [75, '04.11.26'], [120, 'Compra Mb Cartão ****171* A Super 2000'], [375, '0,30'], [520, '-989,18']]),
+      ...row(657, [[120, 'Vale De S']]),
+
+      // 2-line Intermarche debit -> Alimentação
+      ...row(640, [[30, '06.11.26'], [75, '04.11.26'], [120, 'Compra Mb Cartão ****171* Intermarche'], [375, '24,51'], [520, '-1.013,69']]),
+      ...row(629, [[120, 'Trofa']]),
+
+      // Crédito (Estorno) -> must be ignored via Crédito column X-coordinate
+      ...row(612, [[30, '10.11.26'], [75, '10.11.26'], [120, 'Estorno Compra Cartão **** 207* A Super 2000'], [455, '0,75'], [520, '-1.012,94']]),
+      ...row(601, [[120, 'Sao Cosm']]),
+
+      // Crédito (Trf Cred Sepa+) -> must be ignored
+      ...row(584, [[30, '12.11.26'], [75, '12.11.26'], [120, 'Trf Cred Sepa+ De Centro Formacao'], [455, '264,15'], [520, '-748,79']]),
+
+      // 2-line Pingo Doce debit -> Alimentação
+      ...row(564, [[30, '12.11.26'], [75, '10.11.26'], [120, 'Compra Mb Cartão ****171* Pingo Doce'], [375, '32,95'], [520, '-781,74']]),
+      ...row(553, [[120, 'Edf Europ']]),
+
+      // Cobrança Sdd Meo, Sa -> Casa
+      ...row(536, [[30, '04.12.26'], [75, '04.12.26'], [120, 'Cobrança Sdd Meo, Sa Adc 42677175874'], [375, '61,38'], [520, '-843,12']]),
+
+      // Crédito (Transferencia Imediata Cartao Visa) -> must be ignored
+      ...row(518, [[30, '04.12.26'], [75, '04.12.26'], [120, 'Transferencia Imediata Cartao Visa'], [455, '1,40'], [520, '-841,72']]),
+
+      // Footer / summary / non-movement sections -> must all be ignored
+      ...row(495, [[300, 'TOTAL'], [375, '3.107,44'], [455, '2.264,90']]),
+      ...row(475, [[30, '05.12.26'], [120, 'SALDO CONTABILÍSTICO'], [520, '-1.831,12']]),
+      ...row(430, [[30, 'DETALHE DO PATRIMÓNIO FINANCEIRO']]),
+      ...row(400, [[30, 'SEGUROS']]),
+      ...row(380, [[30, '13.06.2025'], [120, 'SEGURO AUTO M'], [375, '250,00'], [520, '0,00']])
+    ];
+
+    const parsed = engine.parsePDFStructuredPages([page1, page2], engine.DEFAULT_PT_RULES, new Set());
+    assert.equal(parsed.length, 5);
+
+    // 1st & 2nd: two genuine 0,30 purchases on 06.11.26 with distinct occurrence hashes
+    assert.equal(parsed[0].date, '2026-11-06');
+    assert.equal(parsed[0].description, 'A Super 2000 Vale De S');
+    assert.equal(parsed[0].amount, 0.3);
+    assert.equal(parsed[1].date, '2026-11-06');
+    assert.equal(parsed[1].amount, 0.3);
+    assert.notEqual(parsed[0].hash, parsed[1].hash);
+
+    // 3rd: Intermarche Trofa (2-line join + Alimentação)
+    assert.equal(parsed[2].description, 'Intermarche Trofa');
+    assert.equal(parsed[2].amount, 24.51);
+    assert.equal(parsed[2].category, 'Alimentação');
+
+    // 4th: Pingo Doce Edf Europ (2-line join + Alimentação)
+    assert.equal(parsed[3].date, '2026-11-12');
+    assert.equal(parsed[3].description, 'Pingo Doce Edf Europ');
+    assert.equal(parsed[3].amount, 32.95);
+    assert.equal(parsed[3].category, 'Alimentação');
+
+    // 5th: Meo, Sa (Cobrança Sdd + Adc stripped + Casa)
+    assert.equal(parsed[4].date, '2026-12-04');
+    assert.equal(parsed[4].description, 'Meo, Sa');
+    assert.equal(parsed[4].amount, 61.38);
+    assert.equal(parsed[4].category, 'Casa');
+
+    // Re-importing the exact same PDF marks all 5 (including both 0,30 rows) as duplicates!
+    const existing = new Set(parsed.map((p) => p.hash));
+    const reimport = engine.parsePDFStructuredPages([page1, page2], engine.DEFAULT_PT_RULES, existing);
+    assert.equal(reimport.filter((p) => p.isDuplicate).length, 5);
+    assert.equal(reimport.filter((p) => p.selected).length, 0);
+  });
 });
 
 describe('CSV export builder (Excel PT)', () => {

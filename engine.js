@@ -100,11 +100,13 @@
   function cleanBankDescription(raw) {
     if (!raw) return 'Sem descrição';
     let s = String(raw).trim();
-    // Remove common Portuguese bank statement prefixes (Novo Banco / Multibanco / POS)
+    // Remove common Portuguese bank / Novo Banco statement prefixes & masked card numbers
     s = s
-      .replace(/^(compra\s+c\.?\s*deb\.?|compra\s+mb|pag\.?\s*serv\.?|pagamento\s+servicos|tpa|pos|mb\s+way|mbway|deb\.?\s*dir\.?|debito\s+direto|transf\.?\s*sepa|transferencia)\s*[-:/]?\s*/i, '')
+      .replace(/^(compra\s+(?:mb\s*way|mbway|mb|c\.?\s*deb\.?)\s+cart[aã]o\s*\*+\s*\d+\*?|compra\s+cart[aã]o\s*\*+\s*\d+\*?|compra\s+c\.?\s*deb\.?|compra\s+mb|pag\.?\s*serv\.?|pagamento\s+servi[cç]os|cobran[cç]a\s+sdd|tpa|pos|mb\s+way|mbway|deb\.?\s*dir\.?|d[eé]bito\s+direto|transf\.?\s*sepa)\s*[-:/]?\s*/i, '')
+      .replace(/\bcart[aã]o\s*\*+\s*\d+\*?/gi, '')
       .replace(/\b\d{4}\*+\d{4}\b/g, '')
-      .replace(/\bcartao\s*\*?\d+\b/gi, '')
+      .replace(/\*+\s*\d+\*/g, '')
+      .replace(/\badc\s+\d+\b/gi, '')
       .replace(/\b\d{2}[/-]\d{2}[/-]\d{2,4}\b/g, '')
       .replace(/\s{2,}/g, ' ')
       .trim();
@@ -135,10 +137,11 @@
     return tokens.slice(0, 3).join(' ').slice(0, 32).trim();
   }
 
-  function generateTxHash(dateISO, amount, description) {
+  function generateTxHash(dateISO, amount, description, occurrence = 1) {
     const cents = Math.round(Math.abs(Number(amount) || 0) * 100);
     const normDesc = normalizeText(description).slice(0, 64);
-    const payload = `${dateISO}|${cents}|${normDesc}`;
+    const suffix = occurrence > 1 ? `|#${occurrence}` : '';
+    const payload = `${dateISO}|${cents}|${normDesc}${suffix}`;
     let h = 2166136261;
     for (let i = 0; i < payload.length; i++) {
       h ^= payload.charCodeAt(i);
@@ -328,10 +331,31 @@
     return { headerIdx, headers, dataRows, dateCol, descCol, amountCol, mode };
   }
 
+  function finalizeCandidate(rawEntry, rules, existingHashes, batchCounts) {
+    const cleanDesc = cleanBankDescription(rawEntry.rawDescription);
+    const baseKey = `${rawEntry.date}|${Math.round(rawEntry.amount * 100)}|${normalizeText(cleanDesc).slice(0, 64)}`;
+    const occ = (batchCounts.get(baseKey) || 0) + 1;
+    batchCounts.set(baseKey, occ);
+
+    const hash = generateTxHash(rawEntry.date, rawEntry.amount, cleanDesc, occ);
+    const isDuplicate = existingHashes.has(hash);
+
+    return {
+      selected: !isDuplicate,
+      isDuplicate,
+      date: rawEntry.date,
+      description: cleanDesc,
+      rawDescription: rawEntry.rawDescription.trim(),
+      amount: rawEntry.amount,
+      category: categorizeDescription(cleanDesc, rules),
+      hash
+    };
+  }
+
   function extractSpreadsheetCandidates(rawRows, mapping, rules, existingHashesSet) {
     const { dateCol, descCol, amountCol, mode } = mapping;
     const existingHashes = existingHashesSet || new Set();
-    const batchHashes = new Set();
+    const batchCounts = new Map();
     const candidates = [];
 
     for (const row of rawRows) {
@@ -348,65 +372,347 @@
       if (mode === 'positive' && num < 0) continue;
 
       const amount = Math.round(Math.abs(num) * 100) / 100;
-      const cleanDesc = cleanBankDescription(rawDesc);
-      const hash = generateTxHash(dateISO, amount, cleanDesc);
-      const isDuplicate = existingHashes.has(hash) || batchHashes.has(hash);
-      batchHashes.add(hash);
-
-      candidates.push({
-        selected: !isDuplicate,
-        isDuplicate,
-        date: dateISO,
-        description: cleanDesc,
-        rawDescription: rawDesc,
-        amount,
-        category: categorizeDescription(cleanDesc, rules),
-        hash
-      });
+      candidates.push(
+        finalizeCandidate(
+          { date: dateISO, amount, rawDescription: rawDesc },
+          rules,
+          existingHashes,
+          batchCounts
+        )
+      );
     }
 
     return candidates;
   }
 
+  const PDF_DATE_START_RE = /^(\d{2}[./-]\d{2}[./-]\d{2,4})(?:\s+(\d{2}[./-]\d{2}[./-]\d{2,4}))?\s+(.+)$/;
+  const PDF_AMOUNT_TOKEN_RE = /(?:-?\d{1,3}(?:\.\d{3})*,\d{2}-?|-?\d+,\d{2}-?)/g;
+  const PDF_IGNORE_LINE_RE = /(saldo\s+(anterior|final|contabilistico|disponivel|autorizado)|limite\s+de\s+credito|transporte|total\s+(debitos|creditos|em\s+euros)?\b|^total\b|iban|pagina\s+\d|extrato\s+integrado|o\s+novo\s+banco|groupe\s+bpce|sede\s+campus|capital\s+social|numero\s+unico|swift\s+address|data\s+mov|data\s+valor|movimentos\s+de\s+conta|posicao\s+financeira|detalhe\s+do\s+patrimonio|depositos\s+a\s+ordem|depositos\s+poupanca|seguros|informacoes\s+importantes|perfil\s+de\s+investidor|conta\s+\d+%|processado\s+por\s+computador|extn)/i;
+  const PDF_CREDIT_HINT_RE = /(estorno|trf\s+cred|credito|vencimento|ordenado|juros|reembolso|devolucao|transf\s+receb|transferencia\s+imediata\s+cartao\s+visa)/;
+
+  /**
+   * Parses structured PDF.js pages (each page is an array of { x, y, str } items).
+   * Calibrated for Novo Banco Portugal "Extrato Integrado" PDFs:
+   * - DD.MM.YY / DD/MM/YYYY / DD-MM-YYYY dates (including Data + Data Valor)
+   * - Exact X-coordinate detection of Débito vs Crédito vs Saldo columns
+   * - Multi-line (2-line) Descritivo joining
+   * - Automatic skipping of Posição Financeira, Total, Saldo, Seguros, and page footers
+   */
+  function parsePDFStructuredPages(pages, rules, existingHashesSet) {
+    const existingHashes = existingHashesSet || new Set();
+    const batchCounts = new Map();
+    const rawEntries = [];
+
+    let colBounds = null; // { descX, debitX, creditX, saldoX }
+    let inNonMovementsSection = false;
+    let prevSaldo = null;
+
+    for (const pageItems of pages) {
+      if (!Array.isArray(pageItems) || pageItems.length === 0) continue;
+
+      // Group items into visual rows by Y coordinate
+      const rowsByY = [];
+      for (const item of pageItems) {
+        const str = String(item.str || '').trim();
+        if (!str) continue;
+        // Skip rotated vertical margin text if width/height hints or known margin strings
+        if (/^(processado por computador|dn-digital|extn\d+)/i.test(str)) continue;
+
+        let row = rowsByY.find((r) => Math.abs(r.y - item.y) < 3.2);
+        if (!row) {
+          row = { y: item.y, items: [] };
+          rowsByY.push(row);
+        }
+        row.items.push({ x: item.x, str });
+      }
+
+      rowsByY.sort((a, b) => b.y - a.y);
+
+      let currentEntry = null;
+      let lastEntryY = null;
+
+      for (const row of rowsByY) {
+        row.items.sort((a, b) => a.x - b.x);
+        const lineText = row.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim();
+        if (!lineText) continue;
+
+        const normLine = normalizeText(lineText);
+
+        // Track major sections in Novo Banco Extrato Integrado
+        if (normLine.includes('movimentos de conta')) {
+          inNonMovementsSection = false;
+          currentEntry = null;
+          continue;
+        }
+        if (
+          normLine.includes('detalhe do patrimonio') ||
+          normLine.includes('posicao financeira') ||
+          normLine === 'seguros' ||
+          normLine.includes('informacoes importantes')
+        ) {
+          inNonMovementsSection = true;
+          currentEntry = null;
+          continue;
+        }
+
+        // Detect table header row to calibrate Débito / Crédito / Saldo X coordinates
+        if (
+          normLine.includes('descritivo') &&
+          (normLine.includes('debito') || normLine.includes('montante')) &&
+          normLine.includes('saldo')
+        ) {
+          const findX = (kw) => {
+            const found = row.items.find((i) => normalizeText(i.str).includes(kw));
+            return found ? found.x : null;
+          };
+          const descX = findX('descritivo');
+          const debitX = findX('debito') ?? findX('montante');
+          const creditX = findX('credito');
+          const saldoX = findX('saldo');
+          if (debitX !== null && saldoX !== null) {
+            colBounds = {
+              descX: descX ?? 80,
+              debitX,
+              creditX,
+              saldoX
+            };
+          }
+          inNonMovementsSection = false;
+          currentEntry = null;
+          continue;
+        }
+
+        if (inNonMovementsSection) continue;
+
+        // Capture SALDO ANTERIOR to seed prevSaldo for delta verification
+        if (normLine.includes('saldo anterior')) {
+          const mSaldo = [...lineText.matchAll(PDF_AMOUNT_TOKEN_RE)];
+          if (mSaldo.length > 0) {
+            prevSaldo = parseEuroNumber(mSaldo[mSaldo.length - 1][0]);
+          }
+          currentEntry = null;
+          continue;
+        }
+
+        // Ignore totals, footers, headers, and summary lines
+        if (PDF_IGNORE_LINE_RE.test(normLine)) {
+          currentEntry = null;
+          continue;
+        }
+
+        // Check if this row starts a new transaction (leading date)
+        const dateMatch = lineText.match(PDF_DATE_START_RE);
+        if (dateMatch) {
+          const dateISO = parseDateFlexible(dateMatch[1]);
+          if (!dateISO) {
+            currentEntry = null;
+            continue;
+          }
+
+          // Extract numeric tokens with their X positions from the row items
+          const moneyItems = [];
+          for (const it of row.items) {
+            const trimmed = it.str.trim();
+            if (/^(?:-?\d{1,3}(?:\.\d{3})*,\d{2}-?|-?\d+,\d{2}-?)$/.test(trimmed)) {
+              const val = parseEuroNumber(trimmed);
+              if (!isNaN(val)) {
+                moneyItems.push({ x: it.x, str: trimmed, val });
+              }
+            }
+          }
+
+          if (moneyItems.length === 0) {
+            currentEntry = null;
+            continue;
+          }
+
+          let debitVal = null;
+          let isCredit = false;
+          let currSaldo = null;
+
+          if (colBounds && colBounds.creditX !== null) {
+            // Exact Novo Banco column geometry: Débito | Crédito | Saldo
+            const debitCreditMid = (colBounds.debitX + colBounds.creditX) / 2;
+            const creditSaldoMid = (colBounds.creditX + colBounds.saldoX) / 2;
+            const descDebitCutoff = colBounds.descX + 20;
+
+            for (const m of moneyItems) {
+              if (m.x >= creditSaldoMid) {
+                currSaldo = m.val;
+              } else if (m.x >= debitCreditMid) {
+                isCredit = true;
+              } else if (m.x >= descDebitCutoff) {
+                debitVal = Math.abs(m.val);
+              }
+            }
+          } else if (moneyItems.length >= 2) {
+            // Fallback without column header: [amount, saldo]
+            currSaldo = moneyItems[moneyItems.length - 1].val;
+            const candidate = moneyItems[moneyItems.length - 2];
+
+            if (candidate.val < 0) {
+              debitVal = Math.abs(candidate.val);
+            } else if (prevSaldo !== null && currSaldo !== null) {
+              // Verify direction via saldo delta (debit lowers saldo, credit raises saldo)
+              const diff = Math.round((prevSaldo - currSaldo) * 100);
+              const amtCents = Math.round(Math.abs(candidate.val) * 100);
+              if (Math.abs(diff - amtCents) <= 2) {
+                debitVal = Math.abs(candidate.val);
+              } else if (Math.abs(diff + amtCents) <= 2) {
+                isCredit = true;
+              } else if (!PDF_CREDIT_HINT_RE.test(normLine)) {
+                debitVal = Math.abs(candidate.val);
+              }
+            } else if (!PDF_CREDIT_HINT_RE.test(normLine)) {
+              debitVal = Math.abs(candidate.val);
+            }
+          } else {
+            const single = moneyItems[0];
+            if (single.val < 0) {
+              debitVal = Math.abs(single.val);
+            }
+          }
+
+          if (currSaldo !== null) {
+            prevSaldo = currSaldo;
+          }
+
+          if (isCredit || debitVal === null || debitVal === 0) {
+            currentEntry = null;
+            continue;
+          }
+
+          // Collect description text items (items between date columns and numeric columns)
+          let descParts = [];
+          if (colBounds) {
+            const descStartX = colBounds.descX - 15;
+            const descEndX = colBounds.debitX - 25;
+            descParts = row.items
+              .filter((it) => it.x >= descStartX && it.x < descEndX)
+              .map((it) => it.str);
+          }
+
+          let rawDesc = descParts.join(' ').replace(/\s+/g, ' ').trim();
+          if (!rawDesc) {
+            // Fallback string slice before the first money token in rest
+            const rest = dateMatch[3];
+            const firstMoney = rest.match(PDF_AMOUNT_TOKEN_RE);
+            rawDesc = firstMoney ? rest.slice(0, rest.indexOf(firstMoney[0])).trim() : rest.trim();
+          }
+
+          if (!rawDesc || rawDesc.length < 2) {
+            currentEntry = null;
+            continue;
+          }
+
+          currentEntry = {
+            date: dateISO,
+            amount: Math.round(debitVal * 100) / 100,
+            rawDescription: rawDesc
+          };
+          lastEntryY = row.y;
+          rawEntries.push(currentEntry);
+        } else if (currentEntry && lastEntryY !== null && Math.abs(lastEntryY - row.y) < 22) {
+          // 2nd line of a multi-line Novo Banco Descritivo (no date, no money amounts)
+          const hasMoney = PDF_AMOUNT_TOKEN_RE.test(lineText);
+          PDF_AMOUNT_TOKEN_RE.lastIndex = 0;
+          if (!hasMoney && lineText.length >= 2 && lineText.length <= 70) {
+            currentEntry.rawDescription += ' ' + lineText;
+            lastEntryY = row.y;
+          } else {
+            currentEntry = null;
+          }
+        } else {
+          currentEntry = null;
+        }
+      }
+    }
+
+    return rawEntries.map((entry) =>
+      finalizeCandidate(entry, rules, existingHashes, batchCounts)
+    );
+  }
+
   function parsePDFTextLines(lines, rules, existingHashesSet) {
     const existingHashes = existingHashesSet || new Set();
-    const batchHashes = new Set();
-    const candidates = [];
+    const batchCounts = new Map();
+    const rawEntries = [];
 
-    const dateStartRegex = /^(\d{2}[/-]\d{2}[/-]\d{2,4})(?:\s+\d{2}[/-]\d{2}[/-]\d{2,4})?\s+(.+)$/;
-    const amountTokenRegex = /(?:-?\d{1,3}(?:\.\d{3})*,\d{2}-?|-?\d+,\d{2}-?)/g;
-    const ignoreLineRegex = /(saldo\s+(anterior|final|contabilistico|disponivel)|transporte|total\s+(debitos|creditos)|iban|pagina\s+\d|extrato\s+integrado|novo\s+banco|data\s+mov)/i;
+    let prevSaldo = null;
+    let currentEntry = null;
 
     for (const line of lines) {
-      if (ignoreLineRegex.test(normalizeText(line))) continue;
+      const normLine = normalizeText(line);
+      if (!normLine) continue;
 
-      const m = line.match(dateStartRegex);
-      if (!m) continue;
+      if (normLine.includes('saldo anterior')) {
+        const mSaldo = [...line.matchAll(PDF_AMOUNT_TOKEN_RE)];
+        if (mSaldo.length > 0) prevSaldo = parseEuroNumber(mSaldo[mSaldo.length - 1][0]);
+        currentEntry = null;
+        continue;
+      }
+
+      if (PDF_IGNORE_LINE_RE.test(normLine)) {
+        currentEntry = null;
+        continue;
+      }
+
+      const m = line.match(PDF_DATE_START_RE);
+      if (!m) {
+        // Possible 2nd-line description continuation
+        const hasMoney = PDF_AMOUNT_TOKEN_RE.test(line);
+        PDF_AMOUNT_TOKEN_RE.lastIndex = 0;
+        if (currentEntry && !hasMoney && line.trim().length >= 2 && line.trim().length <= 70) {
+          currentEntry.rawDescription += ' ' + line.trim();
+        } else {
+          currentEntry = null;
+        }
+        continue;
+      }
 
       const dateISO = parseDateFlexible(m[1]);
-      if (!dateISO) continue;
+      if (!dateISO) {
+        currentEntry = null;
+        continue;
+      }
 
-      const rest = m[2];
-      const moneyMatches = [...rest.matchAll(amountTokenRegex)];
-      if (moneyMatches.length === 0) continue;
+      const rest = m[3];
+      const moneyMatches = [...rest.matchAll(PDF_AMOUNT_TOKEN_RE)];
+      if (moneyMatches.length === 0) {
+        currentEntry = null;
+        continue;
+      }
 
       let chosenMatch = null;
       let chosenVal = NaN;
+      let currSaldo = null;
 
       if (moneyMatches.length >= 2) {
+        currSaldo = parseEuroNumber(moneyMatches[moneyMatches.length - 1][0]);
         const candidateMatches = moneyMatches.slice(0, moneyMatches.length - 1);
         const negMatch = candidateMatches.find((tok) => parseEuroNumber(tok[0]) < 0);
+
         if (negMatch) {
           chosenMatch = negMatch;
           chosenVal = parseEuroNumber(negMatch[0]);
         } else {
-          const firstCandidate = candidateMatches[candidateMatches.length - 1];
-          const val = parseEuroNumber(firstCandidate[0]);
-          const normRest = normalizeText(rest);
-          const looksLikeCredit = /(credito|vencimento|ordenado|juros|reembolso|devolucao|transf\s+receb)/.test(normRest);
-          if (!looksLikeCredit && val > 0) {
-            chosenMatch = firstCandidate;
-            chosenVal = -val;
+          const lastCand = candidateMatches[candidateMatches.length - 1];
+          const val = parseEuroNumber(lastCand[0]);
+          let isDebit = false;
+
+          if (prevSaldo !== null && !isNaN(currSaldo)) {
+            const diff = Math.round((prevSaldo - currSaldo) * 100);
+            const amtCents = Math.round(Math.abs(val) * 100);
+            if (Math.abs(diff - amtCents) <= 2) isDebit = true;
+            else if (Math.abs(diff + amtCents) <= 2) isDebit = false;
+            else isDebit = !PDF_CREDIT_HINT_RE.test(normalizeText(rest)) && val > 0;
+          } else {
+            isDebit = !PDF_CREDIT_HINT_RE.test(normalizeText(rest)) && val > 0;
+          }
+
+          if (isDebit) {
+            chosenMatch = lastCand;
+            chosenVal = -Math.abs(val);
           }
         }
       } else {
@@ -418,30 +724,32 @@
         }
       }
 
-      if (!chosenMatch || isNaN(chosenVal) || chosenVal === 0) continue;
+      if (currSaldo !== null && !isNaN(currSaldo)) {
+        prevSaldo = currSaldo;
+      }
+
+      if (!chosenMatch || isNaN(chosenVal) || chosenVal === 0) {
+        currentEntry = null;
+        continue;
+      }
 
       const rawDesc = rest.slice(0, chosenMatch.index).trim();
-      if (!rawDesc || rawDesc.length < 2) continue;
+      if (!rawDesc || rawDesc.length < 2) {
+        currentEntry = null;
+        continue;
+      }
 
-      const amount = Math.round(Math.abs(chosenVal) * 100) / 100;
-      const cleanDesc = cleanBankDescription(rawDesc);
-      const hash = generateTxHash(dateISO, amount, cleanDesc);
-      const isDuplicate = existingHashes.has(hash) || batchHashes.has(hash);
-      batchHashes.add(hash);
-
-      candidates.push({
-        selected: !isDuplicate,
-        isDuplicate,
+      currentEntry = {
         date: dateISO,
-        description: cleanDesc,
-        rawDescription: rawDesc,
-        amount,
-        category: categorizeDescription(cleanDesc, rules),
-        hash
-      });
+        amount: Math.round(Math.abs(chosenVal) * 100) / 100,
+        rawDescription: rawDesc
+      };
+      rawEntries.push(currentEntry);
     }
 
-    return candidates;
+    return rawEntries.map((entry) =>
+      finalizeCandidate(entry, rules, existingHashes, batchCounts)
+    );
   }
 
   function buildCSVContent(transactions) {
@@ -477,6 +785,7 @@
     categorizeDescription,
     detectSpreadsheetMapping,
     extractSpreadsheetCandidates,
+    parsePDFStructuredPages,
     parsePDFTextLines,
     buildCSVContent
   };
