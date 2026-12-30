@@ -1,14 +1,14 @@
-const CACHE_NAME = 'extratolimpo-v14';
+const CACHE_NAME = 'extratolimpo-v15';
 
 const CORE_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=14',
-  './engine.js?v=14',
-  './app.js?v=14',
-  './firebase-sync.js?v=14',
+  './styles.css?v=15',
+  './engine.js?v=15',
+  './app.js?v=15',
+  './firebase-sync.js?v=15',
   './firebase-applet-config.json',
-  './manifest.json?v=14',
+  './manifest.json?v=15',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png'

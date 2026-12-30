@@ -516,19 +516,34 @@
   }
 
   const PDF_DATE_START_RE = /^(\d{2}[./-]\d{2}[./-]\d{2,4})(?:\s+(\d{2}[./-]\d{2}[./-]\d{2,4}))?\s+(.+)$/;
-  const PDF_AMOUNT_TOKEN_RE = /(?:[+-]\s*)?(?:\d{1,3}(?:\.\d{3})*,\d{2}-?|\d+,\d{2}-?)/g;
+  const PDF_AMOUNT_TOKEN_RE = /(?:[+-]\s*)?(?:\d{1,3}(?:[.\s]\d{3})*,\d{2}-?|\d+,\d{2}-?)/g;
   const PDF_BALANCE_LINE_RE = /(saldo\s+(anterior|final|contabilistico|disponivel|autorizado|cativo)|limite\s+de\s+credito|a\s+transportar|transporte\s+de\s+saldo)/i;
   const PDF_IGNORE_LINE_RE = /(saldo\s+(anterior|final|contabilistico|disponivel|autorizado|cativo)|limite\s+de\s+credito|a\s+transportar|total\s+(debitos|creditos|em\s+euros)?\b|^total\b|iban|pagina\s+\d|extrato\s+integrado|o\s+novo\s+banco|groupe\s+bpce|sede\s+campus|capital\s+social|numero\s+unico|swift\s+address|data\s+mov|data\s+valor|movimentos\s+de\s+conta|movimentos\s+eur|resumo\s+de\s+conta|posicao\s+financeira|detalhe\s+do\s+patrimonio|depositos\s+a\s+ordem|depositos\s+poupanca|^seguros$|informacoes\s+importantes|perfil\s+de\s+investidor|conta\s+\d+%|processado\s+por\s+computador|extn)/i;
   const PDF_CREDIT_HINT_RE = /(estorno|trf\s+cred|credito|vencimento|ordenado|juros|reembolso|devolucao|transf\s+receb|transferencia\s+imediata\s+cartao\s+visa)/;
 
-  /**
-   * Detailed Novo Banco PDF parser supporting BOTH formats:
-   * 1) "Extrato Integrado" (DD.MM.YY, separate Débito / Crédito / Saldo columns, 2-line descriptions)
-   * 2) "Movimentos - EUR" (DD-MM-YYYY, signed Movimento column "- 11,13 €" / "+ 31,00 €", top Resumo de Conta)
-   * Extracts debits (Gastos), credits (Entradas), official account balances, and TOTAL reconciliation.
-   */
-  function parsePDFStatementDetailed(pages, rules, existingHashesSet) {
-    const existingHashes = existingHashesSet || new Set();
+  function normalizePDFStr(str) {
+    return String(str || '')
+      .replace(/[\u2010-\u2015\u2212]/g, '-')
+      .replace(/[\u00A0\u202F\u2007]/g, ' ')
+      .trim();
+  }
+
+  function mergeSplitSignItems(sortedItems) {
+    const merged = [];
+    for (let i = 0; i < sortedItems.length; i++) {
+      const cur = sortedItems[i];
+      const next = sortedItems[i + 1];
+      if ((cur.str === '-' || cur.str === '+') && next && /^\d/.test(next.str)) {
+        merged.push({ x: cur.x, str: `${cur.str} ${next.str}` });
+        i++;
+      } else {
+        merged.push(cur);
+      }
+    }
+    return merged;
+  }
+
+  function runPDFPassWithTolerance(pages, rules, existingHashes, yTol) {
     const batchCounts = new Map();
     const rawEntries = [];
 
@@ -552,14 +567,13 @@
     for (const pageItems of pages) {
       if (!Array.isArray(pageItems) || pageItems.length === 0) continue;
 
-      // Group items into visual rows by Y coordinate (3.8px tolerance handles slight font baseline shifts)
       const rowsByY = [];
       for (const item of pageItems) {
-        const str = String(item.str || '').trim();
+        const str = normalizePDFStr(item.str);
         if (!str) continue;
         if (/^(processado por computador|dn-digital|extn\d+)/i.test(str)) continue;
 
-        let row = rowsByY.find((r) => Math.abs(r.y - item.y) < 3.8);
+        let row = rowsByY.find((r) => Math.abs(r.y - item.y) < yTol);
         if (!row) {
           row = { y: item.y, items: [] };
           rowsByY.push(row);
@@ -574,7 +588,8 @@
 
       for (const row of rowsByY) {
         row.items.sort((a, b) => a.x - b.x);
-        const lineText = row.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim();
+        const mergedItems = mergeSplitSignItems(row.items);
+        const lineText = mergedItems.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim();
         if (!lineText) continue;
 
         const normLine = normalizeText(lineText);
@@ -612,7 +627,7 @@
           normLine.includes('saldo')
         ) {
           const findX = (kw) => {
-            const found = row.items.find((i) => normalizeText(i.str).includes(kw));
+            const found = mergedItems.find((i) => normalizeText(i.str).includes(kw));
             return found ? found.x : null;
           };
           const descX = findX('descritivo') ?? findX('descricao');
@@ -704,7 +719,7 @@
           }
 
           const moneyItems = [];
-          for (const it of row.items) {
+          for (const it of mergedItems) {
             const matches = [...it.str.matchAll(PDF_AMOUNT_TOKEN_RE)];
             for (const tok of matches) {
               const rawTok = tok[0].trim();
@@ -859,6 +874,76 @@
       ) / 100;
 
     return { candidates, statementMeta };
+  }
+
+  /**
+   * Reading-order stream fallback for PDFs where table cells are stacked vertically
+   * or split across non-aligned Y coordinates.
+   */
+  function runPDFStreamFallback(pages, rules, existingHashes, baseMeta) {
+    const tokens = [];
+    for (const pageItems of pages) {
+      if (!Array.isArray(pageItems)) continue;
+      for (const it of pageItems) {
+        const s = normalizePDFStr(it.str);
+        if (s) tokens.push(s);
+      }
+    }
+    const fullText = tokens.join(' ').replace(/\s+/g, ' ');
+    const recordRe = /(\d{2}[./-]\d{2}[./-]\d{2,4})(?:\s+(\d{2}[./-]\d{2}[./-]\d{2,4}))?\s+(.+?)\s+([+-]\s*(?:\d{1,3}(?:[.\s]\d{3})*,\d{2}|\d+,\d{2}))\s*€?(?:\s+[+-]?\s*(?:\d{1,3}(?:[.\s]\d{3})*,\d{2}|\d+,\d{2})\s*€?)?(?=\s+\d{2}[./-]\d{2}[./-]\d{2,4}\b|$)/g;
+
+    const batchCounts = new Map();
+    const rawEntries = [];
+    let m;
+    while ((m = recordRe.exec(fullText)) !== null) {
+      const dateISO = parseDateFlexible(m[2] || m[1]) || parseDateFlexible(m[1]);
+      if (!dateISO) continue;
+      const rawDesc = m[3].trim();
+      const normDesc = normalizeText(rawDesc);
+      if (!rawDesc || rawDesc.length < 2 || PDF_BALANCE_LINE_RE.test(normDesc)) continue;
+      const rawAmt = m[4].trim();
+      const amt = parseEuroNumber(rawAmt);
+      if (isNaN(amt) || amt === 0) continue;
+      rawEntries.push({
+        type: rawAmt.startsWith('+') ? 'credit' : 'debit',
+        date: dateISO,
+        amount: Math.round(Math.abs(amt) * 100) / 100,
+        rawDescription: rawDesc
+      });
+    }
+
+    const candidates = rawEntries.map((entry) =>
+      finalizeCandidate(entry, rules, existingHashes, batchCounts)
+    );
+    const statementMeta = { ...baseMeta };
+    statementMeta.extractedDebits =
+      Math.round(candidates.filter((c) => c.type === 'debit').reduce((s, c) => s + c.amount, 0) * 100) / 100;
+    statementMeta.extractedCredits =
+      Math.round(candidates.filter((c) => c.type === 'credit').reduce((s, c) => s + c.amount, 0) * 100) / 100;
+
+    return { candidates, statementMeta };
+  }
+
+  /**
+   * Detailed Novo Banco PDF parser supporting BOTH formats:
+   * 1) "Extrato Integrado" (DD.MM.YY, separate Débito / Crédito / Saldo columns, 2-line descriptions)
+   * 2) "Movimentos - EUR" (DD-MM-YYYY, signed Movimento column "- 11,13 €" / "+ 31,00 €", top Resumo de Conta)
+   * Automatically adapts Y-tolerance and falls back to reading-order stream extraction if needed.
+   */
+  function parsePDFStatementDetailed(pages, rules, existingHashesSet) {
+    const existingHashes = existingHashesSet || new Set();
+    let best = runPDFPassWithTolerance(pages, rules, existingHashes, 3.8);
+    if (best.candidates.length > 0) return best;
+
+    for (const tol of [7.5, 12]) {
+      const attempt = runPDFPassWithTolerance(pages, rules, existingHashes, tol);
+      if (attempt.candidates.length > 0) return attempt;
+    }
+
+    const fallback = runPDFStreamFallback(pages, rules, existingHashes, best.statementMeta);
+    if (fallback.candidates.length > 0) return fallback;
+
+    return best;
   }
 
   /**

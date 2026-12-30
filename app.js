@@ -371,7 +371,23 @@
     };
 
     if (candidates.length === 0) {
-      showToast('Nenhum movimento encontrado no PDF. Experimente exportar em CSV/XLSX.', 'info', 4800);
+      const totalChars = pages.reduce(
+        (sum, pg) => sum + pg.reduce((s, it) => s + (it.str ? it.str.trim().length : 0), 0),
+        0
+      );
+      if (totalChars < 20) {
+        showToast(
+          'Este PDF é uma imagem (sem texto selecionável). Exporte o PDF original pelo site/app do Novo Banco ou use XLS/CSV.',
+          'error',
+          6500
+        );
+      } else {
+        showToast(
+          'Nenhum movimento reconhecido neste PDF. Tente exportar em XLS/CSV ou envie o modelo.',
+          'info',
+          5500
+        );
+      }
       return;
     }
 

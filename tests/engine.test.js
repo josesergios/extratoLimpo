@@ -405,6 +405,41 @@ describe('Detailed PDF parser (debits + credits + balances + TOTAL reconciliatio
     assert.equal(statementMeta.authorizedBalance, 534.84);
     assert.equal(statementMeta.creditLimit, 1900);
   });
+
+  it('handles Unicode hyphens, split sign tokens, and vertical Y-offset (>3.8px) between columns', () => {
+    const page = [
+      { x: 30, y: 640, str: '30\u201112\u20112026' },
+      { x: 90, y: 640, str: '28\u201112\u20112026' },
+      { x: 160, y: 638, str: 'COMPRA MB CARTAO ****171* ALDI TROFA' },
+      { x: 420, y: 634, str: '\u2212' },
+      { x: 428, y: 634, str: '15,66\u00A0€' },
+      { x: 500, y: 634, str: '\u2212 1.112,81 €' }
+    ];
+
+    const { candidates } = engine.parsePDFStatementDetailed([page], engine.DEFAULT_PT_RULES, new Set());
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].type, 'debit');
+    assert.equal(candidates[0].date, '2026-12-28');
+    assert.equal(candidates[0].amount, 15.66);
+    assert.equal(candidates[0].category, 'Alimentação');
+  });
+
+  it('falls back to reading-order stream extraction when PDF cells are stacked on separate Y lines', () => {
+    const page = [
+      { x: 30, y: 700, str: '30-12-2026' },
+      { x: 30, y: 680, str: '28-12-2026' },
+      { x: 30, y: 660, str: 'COMPRA MB CARTAO ****171* MERCADONA TROFA' },
+      { x: 30, y: 640, str: '- 9,00 €' },
+      { x: 30, y: 620, str: '- 1.169,79 €' }
+    ];
+
+    const { candidates } = engine.parsePDFStatementDetailed([page], engine.DEFAULT_PT_RULES, new Set());
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].type, 'debit');
+    assert.equal(candidates[0].date, '2026-12-28');
+    assert.equal(candidates[0].amount, 9);
+    assert.equal(candidates[0].category, 'Alimentação');
+  });
 });
 
 describe('CSV export builder (Excel PT)', () => {
