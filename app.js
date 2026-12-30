@@ -256,15 +256,27 @@
     }
 
     const buffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    const isZip = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b; // .xlsx (PK)
+    const isOle2 =
+      bytes.length >= 4 &&
+      bytes[0] === 0xd0 &&
+      bytes[1] === 0xcf &&
+      bytes[2] === 0x11 &&
+      bytes[3] === 0xe0; // binary .xls (BIFF)
+
     let workbook;
 
-    if (ext === 'csv') {
+    if (ext === 'csv' || (!isZip && !isOle2)) {
+      // Handles CSV as well as Portuguese bank ".xls" exports that are actually HTML/TSV in Windows-1252
       let text = new TextDecoder('utf-8').decode(buffer);
       if (text.includes('\uFFFD')) {
-        text = new TextDecoder('iso-8859-1').decode(buffer);
+        text = new TextDecoder('windows-1252').decode(buffer);
       }
-      // raw: true prevents SheetJS from misreading European decimal commas (-32,45) as US thousands (-3245)
       workbook = window.XLSX.read(text, { type: 'string', raw: true });
+    } else if (isOle2) {
+      // Binary .xls: force Western European codepage 1252 so Portuguese accents (ç, ã, é) never become CJK mojibake
+      workbook = window.XLSX.read(buffer, { type: 'array', cellDates: true, codepage: 1252 });
     } else {
       workbook = window.XLSX.read(buffer, { type: 'array', cellDates: true });
     }
@@ -285,6 +297,7 @@
       rawRows: detected.dataRows,
       headers: detected.headers,
       headerRowIndex: detected.headerIdx,
+      creditCol: detected.creditCol,
       candidates: [],
       statementMeta: null
     };
@@ -305,6 +318,7 @@
         dateCol: Number($('#map-date').value),
         descCol: Number($('#map-desc').value),
         amountCol: Number($('#map-amount').value),
+        creditCol: state.importSession.creditCol,
         mode: $('#map-mode').value
       },
       state.rules,

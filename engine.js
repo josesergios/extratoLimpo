@@ -307,7 +307,8 @@
           joined.includes('movimento') ||
           joined.includes('montante') ||
           joined.includes('debito') ||
-          joined.includes('valor'))
+          joined.includes('credito') ||
+          joined.includes('saldo'))
       ) {
         headerIdx = i;
         break;
@@ -320,31 +321,47 @@
     const dataRows = nonEmptyRows.slice(headerIdx + 1);
     const normHeaders = headers.map((h) => normalizeText(h));
 
-    let dateCol = normHeaders.findIndex(
-      (h) => h.includes('data mov') || h === 'data' || h.includes('data')
-    );
+    // Prefer Data Valor (actual purchase date), fallback to Data Operação / Data Mov. / Data
+    let dateCol = normHeaders.findIndex((h) => h.includes('data valor'));
+    if (dateCol === -1) {
+      dateCol = normHeaders.findIndex(
+        (h) => h.includes('data oper') || h.includes('data mov') || h === 'data' || h.includes('data')
+      );
+    }
+
     let descCol = normHeaders.findIndex(
       (h) =>
         h.includes('descritivo') ||
         h.includes('descricao') ||
+        h.includes('descri') ||
         h.includes('movimento') ||
         h.includes('estabelecimento')
     );
-    const debitCol = normHeaders.findIndex((h) => h.includes('debito') || h.includes('saida'));
+
+    const debitCol = normHeaders.findIndex(
+      (h) => !h.includes('data') && (h.includes('debito') || h.includes('saida'))
+    );
+    const creditCol = normHeaders.findIndex(
+      (h) => !h.includes('data') && (h.includes('credito') || h.includes('entrada'))
+    );
+
+    // Never match "Data Valor" as an amount column!
     let amountCol =
       debitCol !== -1
         ? debitCol
         : normHeaders.findIndex(
             (h) =>
-              h.includes('montante') ||
-              h.includes('valor') ||
-              h.includes('importancia') ||
-              h.includes('quantia')
+              !h.includes('data') &&
+              !h.includes('saldo') &&
+              (h.includes('montante') ||
+                h.includes('valor') ||
+                h.includes('importancia') ||
+                h.includes('quantia'))
           );
 
     if (dateCol === -1) dateCol = 0;
-    if (descCol === -1) descCol = Math.min(1, headers.length - 1);
-    if (amountCol === -1) amountCol = Math.min(2, headers.length - 1);
+    if (descCol === -1) descCol = Math.min(2, headers.length - 1);
+    if (amountCol === -1) amountCol = Math.min(3, headers.length - 1);
 
     let mode = 'negative';
     const sampleNums = dataRows
@@ -360,7 +377,7 @@
       mode = 'positive';
     }
 
-    return { headerIdx, headers, dataRows, dateCol, descCol, amountCol, mode };
+    return { headerIdx, headers, dataRows, dateCol, descCol, amountCol, creditCol, mode };
   }
 
   function finalizeCandidate(rawEntry, rules, existingHashes, batchCounts) {
@@ -389,7 +406,8 @@
   }
 
   function extractSpreadsheetCandidates(rawRows, mapping, rules, existingHashesSet) {
-    const { dateCol, descCol, amountCol, mode } = mapping;
+    const { dateCol, descCol, amountCol, creditCol, mode } = mapping;
+    const hasCreditCol = typeof creditCol === 'number' && creditCol >= 0 && creditCol !== amountCol;
     const existingHashes = existingHashesSet || new Set();
     const batchCounts = new Map();
     const candidates = [];
@@ -397,25 +415,45 @@
     for (const row of rawRows) {
       const dateISO = parseDateFlexible(row[dateCol]);
       const rawDesc = String(row[descCol] || '').trim();
-      const num = parseEuroNumber(row[amountCol]);
-
-      if (!dateISO || !rawDesc || isNaN(num) || num === 0) continue;
+      if (!dateISO || !rawDesc) continue;
 
       const normRaw = normalizeText(rawDesc);
       if (/^(saldo|transporte|total)/.test(normRaw)) continue;
 
-      if (mode === 'negative' && num > 0) continue;
-      if (mode === 'positive' && num < 0) continue;
+      const num = parseEuroNumber(row[amountCol]);
+      if (!isNaN(num) && num !== 0) {
+        if (mode === 'negative' && num > 0) {
+          // Skip positive values in negative-only debit mode (unless captured by creditCol below)
+        } else if (mode === 'positive' && num < 0) {
+          // Skip negative values in positive-only debit mode
+        } else {
+          const amount = Math.round(Math.abs(num) * 100) / 100;
+          candidates.push(
+            finalizeCandidate(
+              { type: 'debit', date: dateISO, amount, rawDescription: rawDesc },
+              rules,
+              existingHashes,
+              batchCounts
+            )
+          );
+          continue;
+        }
+      }
 
-      const amount = Math.round(Math.abs(num) * 100) / 100;
-      candidates.push(
-        finalizeCandidate(
-          { type: 'debit', date: dateISO, amount, rawDescription: rawDesc },
-          rules,
-          existingHashes,
-          batchCounts
-        )
-      );
+      if (hasCreditCol) {
+        const cNum = parseEuroNumber(row[creditCol]);
+        if (!isNaN(cNum) && cNum > 0) {
+          const amount = Math.round(Math.abs(cNum) * 100) / 100;
+          candidates.push(
+            finalizeCandidate(
+              { type: 'credit', date: dateISO, amount, rawDescription: rawDesc },
+              rules,
+              existingHashes,
+              batchCounts
+            )
+          );
+        }
+      }
     }
 
     return candidates;

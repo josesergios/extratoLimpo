@@ -21,10 +21,10 @@ test.describe('ExtratoLimpo PWA — End-to-End', () => {
   });
 
   test('imports Novo Banco CSV, deduplicates on re-import, and cascades triage rules', async ({ page }) => {
-    // 1. Import Novo Banco CSV fixture
+    // 1. Import Novo Banco CSV fixture (4 debits + 1 credit in Crédito column)
     await page.setInputFiles('#file-import-input', FIXTURE_CSV);
     await expect(page.locator('#modal-import')).toBeVisible();
-    await expect(page.locator('#import-new-count')).toHaveText('4 novos');
+    await expect(page.locator('#import-new-count')).toHaveText('5 novos');
     await expect(page.locator('#import-dup-count')).toHaveText('0 duplicados');
     await expect(page.locator('#import-pending-count')).toHaveText('2 p/ triagem');
 
@@ -33,17 +33,18 @@ test.describe('ExtratoLimpo PWA — End-to-End', () => {
     await expect(page.locator('#import-preview-list')).toContainText('-14,80');
     await expect(page.locator('#import-preview-list')).toContainText('-24,00');
     await expect(page.locator('#import-preview-list')).toContainText('-18,50');
+    await expect(page.locator('#import-preview-list')).toContainText('+2100,00');
 
     await page.click('#btn-confirm-import');
     await expect(page.locator('#modal-import')).toBeHidden();
-    await expect(page.locator('#toast-container')).toContainText('4 novos gastos importados, 0 duplicados ignorados.');
+    await expect(page.locator('#toast-container')).toContainText('5 novos gastos importados, 0 duplicados ignorados.');
     await expect(page.locator('#nav-triage-badge')).toHaveText('3');
 
     // 2. Re-import same CSV -> 100% deduplicated
     await page.setInputFiles('#file-import-input', FIXTURE_CSV);
     await expect(page.locator('#modal-import')).toBeVisible();
     await expect(page.locator('#import-new-count')).toHaveText('0 novos');
-    await expect(page.locator('#import-dup-count')).toHaveText('4 duplicados');
+    await expect(page.locator('#import-dup-count')).toHaveText('5 duplicados');
     await expect(page.locator('#btn-confirm-import')).toBeDisabled();
     await page.click('#modal-import [data-close-modal="modal-import"]');
 
@@ -61,12 +62,13 @@ test.describe('ExtratoLimpo PWA — End-to-End', () => {
     await expect(page.locator('#triage-list .triage-card')).toHaveCount(1);
     await expect(page.locator('#nav-triage-badge')).toHaveText('1');
 
-    // 4. Verify rule persisted in Ajustes & total in Resumo
+    // 4. Verify rule persisted in Ajustes & totals in Resumo
     await page.click('#nav-ajustes');
     await expect(page.locator('#rules-list')).toContainText('tasca do ze');
 
     await page.click('#nav-resumo');
     await expect(page.locator('#month-total')).toHaveText('265,50\u00A0€');
+    await expect(page.locator('#month-income')).toHaveText('+2100,00\u00A0€');
     await expect(page.locator('#month-tx-count')).toHaveText('8 gastos');
 
     // 5. Persistence across full page reload

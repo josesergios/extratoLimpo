@@ -120,16 +120,17 @@ describe('Spreadsheet (CSV/XLSX) Novo Banco detection & extraction', () => {
     ['24/12/2026', '24/12/2026', 'SALDO ANTERIOR', '-100,00', '', '1.539,95']
   ];
 
-  it('skips bank metadata rows and auto-detects columns', () => {
+  it('skips bank metadata rows and auto-detects columns (preferring Data Valor and never matching Data Valor as amount)', () => {
     const detected = engine.detectSpreadsheetMapping(rows);
     assert.equal(detected.headerIdx, 2);
-    assert.equal(detected.dateCol, 0);
-    assert.equal(detected.descCol, 2);
-    assert.equal(detected.amountCol, 3);
+    assert.equal(detected.dateCol, 1); // Data Valor
+    assert.equal(detected.descCol, 2); // Descritivo
+    assert.equal(detected.amountCol, 3); // Débito
+    assert.equal(detected.creditCol, 4); // Crédito
     assert.equal(detected.mode, 'negative');
   });
 
-  it('extracts debits, ignores credits/balances, categorizes, and deduplicates', () => {
+  it('extracts debits and credits, ignores balances, categorizes, and deduplicates', () => {
     const detected = engine.detectSpreadsheetMapping(rows);
     const firstPass = engine.extractSpreadsheetCandidates(
       detected.dataRows,
@@ -138,12 +139,16 @@ describe('Spreadsheet (CSV/XLSX) Novo Banco detection & extraction', () => {
       new Set()
     );
 
-    assert.equal(firstPass.length, 3);
+    assert.equal(firstPass.length, 4); // 3 debits + 1 credit (VENCIMENTO MENSAL)
     assert.equal(firstPass[0].description, 'Pingo Doce Chiado');
+    assert.equal(firstPass[0].type, 'debit');
     assert.equal(firstPass[0].amount, 32.45);
     assert.equal(firstPass[0].category, 'Alimentação');
     assert.equal(firstPass[1].category, 'Transporte');
     assert.equal(firstPass[2].category, engine.PENDING_CATEGORY);
+    assert.equal(firstPass[3].type, 'credit');
+    assert.equal(firstPass[3].category, engine.INCOME_CATEGORY);
+    assert.equal(firstPass[3].amount, 2100);
 
     const existing = new Set(firstPass.map((c) => c.hash));
     const secondPass = engine.extractSpreadsheetCandidates(
@@ -152,7 +157,7 @@ describe('Spreadsheet (CSV/XLSX) Novo Banco detection & extraction', () => {
       engine.DEFAULT_PT_RULES,
       existing
     );
-    assert.equal(secondPass.filter((c) => c.isDuplicate).length, 3);
+    assert.equal(secondPass.filter((c) => c.isDuplicate).length, 4);
     assert.equal(secondPass.filter((c) => c.selected).length, 0);
   });
 });
