@@ -67,6 +67,49 @@
     <main class="app-main">
       <!-- TAB 1: RESUMO -->
       <section class="tab-panel active" id="tab-resumo" aria-labelledby="nav-resumo">
+        <!-- Home Cloud Sync Status Bar -->
+        <div class="home-cloud-bar" id="home-cloud-bar" role="status">
+          <div class="home-cloud-left">
+            <span class="cloud-dot" id="home-cloud-dot"></span>
+            <div class="home-cloud-text">
+              <strong id="home-cloud-title">Não sincronizado (Local)</strong>
+              <span id="home-cloud-sub">Entre com Google para guardar na nuvem</span>
+            </div>
+          </div>
+          <button type="button" class="btn-google-sm" id="btn-home-cloud-action">
+            <svg class="google-g-icon" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#EA4335" d="M12 5c1.6 0 3 .6 4.1 1.6l3.1-3.1C17.3 1.7 14.8 1 12 1 7.4 1 3.5 3.6 1.6 7.4l3.7 2.8C6.2 7.2 8.9 5 12 5z"/>
+              <path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.7-2.4 3.6l3.7 2.9c2.2-2 3.7-5 3.7-8.7z"/>
+              <path fill="#FBBC05" d="M5.3 14.8c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3L1.6 7.4C.6 9.3 0 11.4 0 12.5s.6 3.2 1.6 5.1l3.7-2.8z"/>
+              <path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3.1 0-5.8-2.1-6.7-5l-3.7 2.8C3.5 21.4 7.4 24 12 24z"/>
+            </svg>
+            <span id="home-cloud-action-label">Entrar</span>
+          </button>
+        </div>
+
+        <!-- PWA Install Banner (shown automatically on Android/Desktop when installable) -->
+        <div class="install-banner hidden" id="pwa-install-bar" role="region" aria-label="Instalar aplicativo">
+          <div class="install-banner-left">
+            <span class="install-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+            </span>
+            <div class="home-cloud-text">
+              <strong>Instalar ExtratoLimpo</strong>
+              <span>Acesso rápido no ecrã inicial como app</span>
+            </div>
+          </div>
+          <div class="install-banner-actions">
+            <button type="button" class="btn-install-now" id="btn-pwa-install">Instalar</button>
+            <button type="button" class="icon-btn" id="btn-pwa-dismiss" aria-label="Dispensar" title="Dispensar">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+
         <!-- Sample data banner -->
         <div class="sample-banner hidden" id="sample-banner" role="status">
           <div class="sample-banner-text">
@@ -282,6 +325,22 @@
           </div>
 
           <div class="settings-actions">
+            <button type="button" class="action-row" id="btn-settings-install">
+              <div class="action-row-left">
+                <span class="action-icon">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/>
+                    <line x1="12" y1="18" x2="12.01" y2="18"/>
+                  </svg>
+                </span>
+                <div>
+                  <div class="action-title">Instalar App no Telemóvel</div>
+                  <div class="action-sub">Adicionar o ExtratoLimpo ao ecrã inicial (PWA)</div>
+                </div>
+              </div>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+
             <button type="button" class="action-row" id="btn-settings-account">
               <div class="action-row-left">
                 <span class="action-icon">
@@ -372,7 +431,7 @@
         </div>
 
         <p class="privacy-note">
-          ExtratoLimpo v1.12 · Os extratos são processados localmente no navegador. Com login Google opcional, apenas a sua conta acede aos dados na sua nuvem privada (Firebase).
+          ExtratoLimpo v1.13 · Os extratos são processados localmente no navegador. Com login Google opcional, apenas a sua conta acede aos dados na sua nuvem privada (Firebase).
         </p>
       </section>
     </main>

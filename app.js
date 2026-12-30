@@ -1448,6 +1448,25 @@
       if (!confirm('Terminar sessão Google neste dispositivo? Os seus dados continuam guardados na nuvem.')) return;
       await window.ExtratoCloud?.signOut();
     });
+
+    $('#btn-home-cloud-action')?.addEventListener('click', async () => {
+      if (window.ExtratoCloud && window.ExtratoCloud.isSignedIn()) {
+        switchTab('ajustes');
+        $('#cloud-sync-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      const btn = $('#btn-home-cloud-action');
+      if (!window.ExtratoCloud) {
+        showToast('Módulo de nuvem indisponível offline.', 'error');
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        await window.ExtratoCloud.signIn();
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
   }
 
   // ==================== CLOUD SYNC BRIDGE (FIREBASE) ====================
@@ -1462,6 +1481,12 @@
     const userEmailEl = $('#cloud-user-email');
     const avatarEl = $('#cloud-user-avatar');
 
+    const homeBar = $('#home-cloud-bar');
+    const homeTitle = $('#home-cloud-title');
+    const homeSub = $('#home-cloud-sub');
+    const homeActionBtn = $('#btn-home-cloud-action');
+    const homeActionLabel = $('#home-cloud-action-label');
+
     if (!headerBtn || !badge) return;
 
     const mode = status?.mode || 'local';
@@ -1469,25 +1494,47 @@
 
     headerBtn.classList.remove('is-synced', 'is-syncing', 'is-error');
     badge.classList.remove('is-synced', 'is-syncing', 'is-error');
+    homeBar?.classList.remove('is-synced', 'is-syncing', 'is-error');
 
     if (mode === 'synced') {
       headerBtn.classList.add('is-synced');
       badge.classList.add('is-synced');
-      headerLabel.textContent = 'Nuvem';
+      homeBar?.classList.add('is-synced');
+      headerLabel.textContent = 'Sincronizado';
       badge.textContent = 'Sincronizado';
+      if (homeTitle) homeTitle.textContent = 'Sincronizado na nuvem';
+      if (homeSub) homeSub.textContent = user?.email || 'Conta Google conectada';
     } else if (mode === 'syncing' || mode === 'connecting') {
       headerBtn.classList.add('is-syncing');
       badge.classList.add('is-syncing');
+      homeBar?.classList.add('is-syncing');
       headerLabel.textContent = 'A sincronizar';
       badge.textContent = 'A sincronizar...';
+      if (homeTitle) homeTitle.textContent = 'A sincronizar com a nuvem...';
+      if (homeSub) homeSub.textContent = user?.email || 'A ligar à sua conta Google';
     } else if (mode === 'error') {
       headerBtn.classList.add('is-error');
       badge.classList.add('is-error');
+      homeBar?.classList.add('is-error');
       headerLabel.textContent = 'Erro nuvem';
       badge.textContent = 'Erro';
+      if (homeTitle) homeTitle.textContent = 'Erro na sincronização';
+      if (homeSub) homeSub.textContent = user?.email || 'Os seus dados locais estão seguros';
     } else {
       headerLabel.textContent = 'Local';
       badge.textContent = 'Local';
+      if (homeTitle) homeTitle.textContent = 'Não sincronizado (Local)';
+      if (homeSub) homeSub.textContent = 'Entre com Google para guardar na nuvem';
+    }
+
+    if (homeActionBtn && homeActionLabel) {
+      if (user) {
+        homeActionBtn.classList.add('is-account-btn');
+        homeActionLabel.textContent = 'Conta';
+      } else {
+        homeActionBtn.classList.remove('is-account-btn');
+        homeActionLabel.textContent = 'Entrar';
+      }
     }
 
     if (sub) {
@@ -1563,6 +1610,79 @@
     });
   }
 
+  // ==================== PWA INSTALL PROMPT (ANDROID / DESKTOP / IOS GUIDE) ====================
+  let deferredInstallPrompt = null;
+
+  function isAppInstalled() {
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.navigator.standalone === true
+    );
+  }
+
+  function updateInstallUI() {
+    const banner = $('#pwa-install-bar');
+    const settingsBtn = $('#btn-settings-install');
+    const installed = isAppInstalled();
+
+    if (installed) {
+      banner?.classList.add('hidden');
+      settingsBtn?.classList.add('hidden');
+      return;
+    }
+
+    settingsBtn?.classList.remove('hidden');
+    if (deferredInstallPrompt && !sessionStorage.getItem('extratolimpo_install_dismissed')) {
+      banner?.classList.remove('hidden');
+    } else {
+      banner?.classList.add('hidden');
+    }
+  }
+
+  async function triggerPWAInstall() {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      const { outcome } = await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      updateInstallUI();
+      if (outcome === 'accepted') {
+        showToast('A instalar o ExtratoLimpo no seu telemóvel...', 'success');
+      }
+      return;
+    }
+
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPad|iPhone|iPod/i.test(ua);
+    if (isIOS) {
+      showToast('No iPhone (Safari): toque em Partilhar (↑) e depois em "Adicionar ao Ecrã Principal".', 'info', 6500);
+    } else {
+      showToast('No Chrome (Android): abra o link diretamente no Chrome, toque nos 3 pontos (⋮) e escolha "Instalar app" ou "Adicionar à tela inicial".', 'info', 6500);
+    }
+  }
+
+  function initPWAInstall() {
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      updateInstallUI();
+    });
+
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      updateInstallUI();
+      showToast('ExtratoLimpo instalado com sucesso!', 'success');
+    });
+
+    $('#btn-pwa-install')?.addEventListener('click', triggerPWAInstall);
+    $('#btn-settings-install')?.addEventListener('click', triggerPWAInstall);
+    $('#btn-pwa-dismiss')?.addEventListener('click', () => {
+      sessionStorage.setItem('extratolimpo_install_dismissed', '1');
+      $('#pwa-install-bar')?.classList.add('hidden');
+    });
+
+    updateInstallUI();
+  }
+
   // ==================== SERVICE WORKER REGISTRATION ====================
   function registerServiceWorker() {
     if ('serviceWorker' in navigator) {
@@ -1582,6 +1702,7 @@
     renderAll();
     initCloudSync();
     window.addEventListener('extratolimpo-cloud-ready', initCloudSync);
+    initPWAInstall();
     registerServiceWorker();
   });
 })();
