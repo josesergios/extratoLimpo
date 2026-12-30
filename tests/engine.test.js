@@ -160,6 +160,26 @@ describe('Spreadsheet (CSV/XLSX) Novo Banco detection & extraction', () => {
     assert.equal(secondPass.filter((c) => c.isDuplicate).length, 4);
     assert.equal(secondPass.filter((c) => c.selected).length, 0);
   });
+
+  it('extracts Contabilístico, Cativo, Disponível, Autorizado, and derived Limite de Crédito from Novo Banco .xls top rows', () => {
+    const nbXlsRows = [
+      ['Conta:', '0000 0000 0000'],
+      ['Moeda:', 'EUR'],
+      ['Data:', '30/12/2026'],
+      ['Contabilístico:', '-1.265,97'],
+      ['Cativo:', '99,19'],
+      ['Disponível:', '-1.365,16'],
+      ['Autorizado:', '534,84'],
+      ['Data Operação', 'Data Valor', 'Tipo', 'Descrição', 'Débito', 'Crédito', 'Saldo Controlo']
+    ];
+    const detected = engine.detectSpreadsheetMapping(nbXlsRows);
+    const meta = engine.extractSpreadsheetMeta(nbXlsRows, detected.headerIdx);
+    assert.equal(meta.accountingBalance, -1265.97);
+    assert.equal(meta.pendingHolds, 99.19);
+    assert.equal(meta.availableBalance, -1365.16);
+    assert.equal(meta.authorizedBalance, 534.84);
+    assert.equal(meta.creditLimit, 1900);
+  });
 });
 
 describe('PDF line parser (Novo Banco PT patterns)', () => {

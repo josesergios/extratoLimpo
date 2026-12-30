@@ -380,6 +380,60 @@
     return { headerIdx, headers, dataRows, dateCol, descCol, amountCol, creditCol, mode };
   }
 
+  function extractSpreadsheetMeta(nonEmptyRows, headerIdx) {
+    const meta = {
+      accountingBalance: null,
+      availableBalance: null,
+      authorizedBalance: null,
+      creditLimit: null,
+      pendingHolds: null,
+      pdfTotalDebits: null,
+      pdfTotalCredits: null,
+      extractedDebits: 0,
+      extractedCredits: 0
+    };
+
+    const topRows = nonEmptyRows.slice(0, Math.max(0, headerIdx));
+    for (const row of topRows) {
+      if (!Array.isArray(row) || row.length < 2) continue;
+      const label = normalizeText(row[0]);
+      // Find first numeric value in remaining cells of the metadata row
+      let val = NaN;
+      for (let i = 1; i < row.length; i++) {
+        const parsed = parseEuroNumber(row[i]);
+        if (!isNaN(parsed)) {
+          val = parsed;
+          break;
+        }
+      }
+      if (isNaN(val)) continue;
+
+      if (label.includes('contabilistico')) meta.accountingBalance = Math.round(val * 100) / 100;
+      else if (label.includes('cativo')) meta.pendingHolds = Math.round(Math.abs(val) * 100) / 100;
+      else if (label.includes('disponivel')) meta.availableBalance = Math.round(val * 100) / 100;
+      else if (label.includes('autorizado')) meta.authorizedBalance = Math.round(val * 100) / 100;
+      else if (label.includes('limite')) meta.creditLimit = Math.round(Math.abs(val) * 100) / 100;
+    }
+
+    // Derive Limite de Crédito when Autorizado and Disponível are both present (e.g. 534.84 - (-1365.16) = 1900.00)
+    if (meta.creditLimit === null && meta.authorizedBalance !== null && meta.availableBalance !== null) {
+      const derived = Math.round((meta.authorizedBalance - meta.availableBalance) * 100) / 100;
+      if (derived >= 0) meta.creditLimit = derived;
+    }
+
+    // Derive Cativo if missing but Contabilístico & Disponível are present
+    if (meta.pendingHolds === null && meta.accountingBalance !== null && meta.availableBalance !== null) {
+      const holds = Math.round((meta.accountingBalance - meta.availableBalance) * 100) / 100;
+      meta.pendingHolds = holds > 0 ? holds : 0;
+    }
+
+    const hasAny =
+      meta.accountingBalance !== null ||
+      meta.pendingHolds !== null ||
+      meta.creditLimit !== null;
+    return hasAny ? meta : null;
+  }
+
   function finalizeCandidate(rawEntry, rules, existingHashes, batchCounts) {
     const type = rawEntry.type === 'credit' ? 'credit' : 'debit';
     const cleanDesc = cleanBankDescription(rawEntry.rawDescription);
@@ -946,6 +1000,7 @@
     matchRule,
     categorizeDescription,
     detectSpreadsheetMapping,
+    extractSpreadsheetMeta,
     extractSpreadsheetCandidates,
     parsePDFStatementDetailed,
     parsePDFStructuredPages,

@@ -19,6 +19,7 @@
     formatDatePT,
     matchRule,
     detectSpreadsheetMapping,
+    extractSpreadsheetMeta,
     extractSpreadsheetCandidates,
     parsePDFStatementDetailed,
     buildCSVContent
@@ -290,6 +291,7 @@
     }
 
     const detected = detectSpreadsheetMapping(nonEmpty);
+    const spreadsheetMeta = extractSpreadsheetMeta(nonEmpty, detected.headerIdx);
 
     state.importSession = {
       fileName: file.name,
@@ -299,7 +301,7 @@
       headerRowIndex: detected.headerIdx,
       creditCol: detected.creditCol,
       candidates: [],
-      statementMeta: null
+      statementMeta: spreadsheetMeta
     };
 
     openImportModal(true, {
