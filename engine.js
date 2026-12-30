@@ -248,6 +248,8 @@
     } else if (s.startsWith('-')) {
       negative = true;
       s = s.slice(1);
+    } else if (s.startsWith('+')) {
+      s = s.slice(1);
     } else if (s.startsWith('(') && s.endsWith(')')) {
       negative = true;
       s = s.slice(1, -1);
@@ -514,16 +516,16 @@
   }
 
   const PDF_DATE_START_RE = /^(\d{2}[./-]\d{2}[./-]\d{2,4})(?:\s+(\d{2}[./-]\d{2}[./-]\d{2,4}))?\s+(.+)$/;
-  const PDF_AMOUNT_TOKEN_RE = /(?:-?\d{1,3}(?:\.\d{3})*,\d{2}-?|-?\d+,\d{2}-?)/g;
-  const PDF_BALANCE_LINE_RE = /(saldo\s+(anterior|final|contabilistico|disponivel|autorizado)|limite\s+de\s+credito|a\s+transportar|transporte\s+de\s+saldo)/i;
-  const PDF_IGNORE_LINE_RE = /(saldo\s+(anterior|final|contabilistico|disponivel|autorizado)|limite\s+de\s+credito|a\s+transportar|total\s+(debitos|creditos|em\s+euros)?\b|^total\b|iban|pagina\s+\d|extrato\s+integrado|o\s+novo\s+banco|groupe\s+bpce|sede\s+campus|capital\s+social|numero\s+unico|swift\s+address|data\s+mov|data\s+valor|movimentos\s+de\s+conta|posicao\s+financeira|detalhe\s+do\s+patrimonio|depositos\s+a\s+ordem|depositos\s+poupanca|^seguros$|informacoes\s+importantes|perfil\s+de\s+investidor|conta\s+\d+%|processado\s+por\s+computador|extn)/i;
+  const PDF_AMOUNT_TOKEN_RE = /(?:[+-]\s*)?(?:\d{1,3}(?:\.\d{3})*,\d{2}-?|\d+,\d{2}-?)/g;
+  const PDF_BALANCE_LINE_RE = /(saldo\s+(anterior|final|contabilistico|disponivel|autorizado|cativo)|limite\s+de\s+credito|a\s+transportar|transporte\s+de\s+saldo)/i;
+  const PDF_IGNORE_LINE_RE = /(saldo\s+(anterior|final|contabilistico|disponivel|autorizado|cativo)|limite\s+de\s+credito|a\s+transportar|total\s+(debitos|creditos|em\s+euros)?\b|^total\b|iban|pagina\s+\d|extrato\s+integrado|o\s+novo\s+banco|groupe\s+bpce|sede\s+campus|capital\s+social|numero\s+unico|swift\s+address|data\s+mov|data\s+valor|movimentos\s+de\s+conta|movimentos\s+eur|resumo\s+de\s+conta|posicao\s+financeira|detalhe\s+do\s+patrimonio|depositos\s+a\s+ordem|depositos\s+poupanca|^seguros$|informacoes\s+importantes|perfil\s+de\s+investidor|conta\s+\d+%|processado\s+por\s+computador|extn)/i;
   const PDF_CREDIT_HINT_RE = /(estorno|trf\s+cred|credito|vencimento|ordenado|juros|reembolso|devolucao|transf\s+receb|transferencia\s+imediata\s+cartao\s+visa)/;
 
   /**
-   * Detailed Novo Banco Extrato Integrado PDF parser.
-   * Extracts BOTH debits (Gastos) and credits (Entradas), plus official statement
-   * balances (Saldo Contabilístico, Disponível, Autorizado, Limite de Crédito)
-   * and TOTAL Debits/Credits for automatic reconciliation.
+   * Detailed Novo Banco PDF parser supporting BOTH formats:
+   * 1) "Extrato Integrado" (DD.MM.YY, separate Débito / Crédito / Saldo columns, 2-line descriptions)
+   * 2) "Movimentos - EUR" (DD-MM-YYYY, signed Movimento column "- 11,13 €" / "+ 31,00 €", top Resumo de Conta)
+   * Extracts debits (Gastos), credits (Entradas), official account balances, and TOTAL reconciliation.
    */
   function parsePDFStatementDetailed(pages, rules, existingHashesSet) {
     const existingHashes = existingHashesSet || new Set();
@@ -577,8 +579,8 @@
 
         const normLine = normalizeText(lineText);
 
-        // Track major sections in Novo Banco Extrato Integrado
-        if (normLine.includes('movimentos de conta')) {
+        // Track major sections in Novo Banco PDFs
+        if (normLine.includes('movimentos de conta') || normLine.includes('movimentos eur') || normLine.includes('resumo de conta')) {
           inNonMovementsSection = false;
           inSecondaryEmptyAccount = false;
           currentEntry = null;
@@ -602,18 +604,19 @@
           continue;
         }
 
-        // Detect table header row to calibrate Débito / Crédito / Saldo X coordinates
+        // Detect table header row for both Extrato Integrado (Descritivo/Débito/Crédito/Saldo)
+        // and Movimentos - EUR (Descrição/Movimento/Saldo Controlo)
         if (
-          normLine.includes('descritivo') &&
-          (normLine.includes('debito') || normLine.includes('montante')) &&
+          (normLine.includes('descritivo') || normLine.includes('descricao')) &&
+          (normLine.includes('debito') || normLine.includes('montante') || normLine.includes('movimento')) &&
           normLine.includes('saldo')
         ) {
           const findX = (kw) => {
             const found = row.items.find((i) => normalizeText(i.str).includes(kw));
             return found ? found.x : null;
           };
-          const descX = findX('descritivo');
-          const debitX = findX('debito') ?? findX('montante');
+          const descX = findX('descritivo') ?? findX('descricao');
+          const debitX = findX('debito') ?? findX('montante') ?? findX('movimento');
           const creditX = findX('credito');
           const saldoX = findX('saldo');
           if (debitX !== null && saldoX !== null) {
@@ -647,6 +650,12 @@
           if (normLine.includes('saldo contabilistico') && statementMeta.accountingBalance === null) {
             const mVal = [...lineText.matchAll(PDF_AMOUNT_TOKEN_RE)];
             if (mVal.length > 0) statementMeta.accountingBalance = parseEuroNumber(mVal[mVal.length - 1][0]);
+            currentEntry = null;
+            continue;
+          }
+          if (normLine.includes('saldo cativo') && statementMeta.pendingHolds === null) {
+            const mVal = [...lineText.matchAll(PDF_AMOUNT_TOKEN_RE)];
+            if (mVal.length > 0) statementMeta.pendingHolds = Math.abs(parseEuroNumber(mVal[mVal.length - 1][0]));
             currentEntry = null;
             continue;
           }
@@ -698,10 +707,18 @@
           for (const it of row.items) {
             const matches = [...it.str.matchAll(PDF_AMOUNT_TOKEN_RE)];
             for (const tok of matches) {
-              const val = parseEuroNumber(tok[0]);
+              const rawTok = tok[0].trim();
+              const val = parseEuroNumber(rawTok);
               if (!isNaN(val)) {
                 const approxX = it.x + tok.index * 4.5;
-                moneyItems.push({ x: approxX, rawX: it.x, str: tok[0], val });
+                moneyItems.push({
+                  x: approxX,
+                  rawX: it.x,
+                  str: rawTok,
+                  hasExplicitPlus: rawTok.startsWith('+'),
+                  hasExplicitMinus: rawTok.startsWith('-') || rawTok.endsWith('-'),
+                  val
+                });
               }
             }
           }
@@ -720,41 +737,46 @@
             const candidate = moneyItems[moneyItems.length - 2];
             amountVal = Math.abs(candidate.val);
 
-            // 1) Primary mathematical oracle: compare previous Saldo vs current Saldo
-            let decidedBySaldo = false;
-            if (prevSaldo !== null && currSaldo !== null) {
-              const diffCents = Math.round((prevSaldo - currSaldo) * 100);
-              const amtCents = Math.round(amountVal * 100);
-              if (amtCents > 0 && Math.abs(diffCents - amtCents) <= 2) {
-                entryType = 'debit';
-                decidedBySaldo = true;
-              } else if (amtCents > 0 && Math.abs(diffCents + amtCents) <= 2) {
-                entryType = 'credit';
-                decidedBySaldo = true;
+            // 1) Explicit +/- sign (used in Novo Banco "Movimentos - EUR" PDFs: "- 11,13 €" / "+ 31,00 €")
+            if (candidate.hasExplicitMinus) {
+              entryType = 'debit';
+            } else if (candidate.hasExplicitPlus) {
+              entryType = 'credit';
+            } else {
+              // 2) Mathematical oracle for unsigned Extrato Integrado: compare previous Saldo vs current Saldo
+              let decidedBySaldo = false;
+              if (prevSaldo !== null && currSaldo !== null) {
+                const diffCents = Math.round((prevSaldo - currSaldo) * 100);
+                const amtCents = Math.round(amountVal * 100);
+                if (amtCents > 0 && Math.abs(diffCents - amtCents) <= 2) {
+                  entryType = 'debit';
+                  decidedBySaldo = true;
+                } else if (amtCents > 0 && Math.abs(diffCents + amtCents) <= 2) {
+                  entryType = 'credit';
+                  decidedBySaldo = true;
+                }
               }
-            }
 
-            // 2) Secondary oracle: X-coordinate column geometry (Débito | Crédito | Saldo)
-            if (!decidedBySaldo) {
-              if (colBounds && colBounds.creditX !== null) {
-                const debitCreditMid = (colBounds.debitX + colBounds.creditX) / 2;
-                const creditSaldoMid = (colBounds.creditX + colBounds.saldoX) / 2;
-                entryType =
-                  candidate.x >= debitCreditMid && candidate.x < creditSaldoMid
-                    ? 'credit'
-                    : 'debit';
-              } else if (candidate.val < 0) {
-                entryType = 'debit';
-              } else if (PDF_CREDIT_HINT_RE.test(normLine)) {
-                entryType = 'credit';
-              } else {
-                entryType = 'debit';
+              // 3) Secondary oracle: X-coordinate column geometry (Débito | Crédito | Saldo)
+              if (!decidedBySaldo) {
+                if (colBounds && colBounds.creditX !== null) {
+                  const debitCreditMid = (colBounds.debitX + colBounds.creditX) / 2;
+                  const creditSaldoMid = (colBounds.creditX + colBounds.saldoX) / 2;
+                  entryType =
+                    candidate.x >= debitCreditMid && candidate.x < creditSaldoMid
+                      ? 'credit'
+                      : 'debit';
+                } else if (PDF_CREDIT_HINT_RE.test(normLine)) {
+                  entryType = 'credit';
+                } else {
+                  entryType = 'debit';
+                }
               }
             }
           } else {
             const single = moneyItems[0];
             amountVal = Math.abs(single.val);
-            entryType = single.val < 0 ? 'debit' : 'credit';
+            entryType = single.hasExplicitPlus ? 'credit' : single.val < 0 ? 'debit' : 'credit';
           }
 
           if (currSaldo !== null) {
@@ -807,9 +829,15 @@
     }
 
     // Derive pending holds (Saldo Cativo = Saldo Contabilístico - Saldo Disponível)
-    if (statementMeta.accountingBalance !== null && statementMeta.availableBalance !== null) {
+    if (statementMeta.pendingHolds === null && statementMeta.accountingBalance !== null && statementMeta.availableBalance !== null) {
       const holds = Math.round((statementMeta.accountingBalance - statementMeta.availableBalance) * 100) / 100;
       statementMeta.pendingHolds = holds > 0 ? holds : 0;
+    }
+
+    // Derive Limite de Crédito when Autorizado and Disponível are both present (e.g. Movimentos - EUR PDF)
+    if (statementMeta.creditLimit === null && statementMeta.authorizedBalance !== null && statementMeta.availableBalance !== null) {
+      const derived = Math.round((statementMeta.authorizedBalance - statementMeta.availableBalance) * 100) / 100;
+      if (derived >= 0) statementMeta.creditLimit = derived;
     }
 
     const candidates = rawEntries.map((entry) =>

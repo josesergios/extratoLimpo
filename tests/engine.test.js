@@ -372,6 +372,39 @@ describe('Detailed PDF parser (debits + credits + balances + TOTAL reconciliatio
     assert.equal(statementMeta.pendingHolds, 53.9);
     assert.equal(statementMeta.creditLimit, 1900);
   });
+
+  it('parses Novo Banco "Movimentos - EUR" PDF format (spaced "- 11,13 €" / "+ 31,00 €" and top Resumo de Conta)', () => {
+    const row = (y, cols) => cols.map(([x, str]) => ({ x, y, str }));
+    const page = [
+      ...row(780, [[30, 'Resumo de Conta']]),
+      ...row(760, [[30, 'Saldo Contabilistico'], [220, '- 1.265,97 €']]),
+      ...row(745, [[30, 'Saldo Cativo'], [220, '+ 99,19 €']]),
+      ...row(730, [[30, 'Saldo Disponível'], [220, '- 1.365,16 €']]),
+      ...row(715, [[30, 'Saldo Autorizado*'], [220, '+ 534,84 €']]),
+      ...row(690, [[30, 'Movimentos - EUR']]),
+      ...row(660, [[30, 'DATA'], [90, 'DATA VALOR'], [160, 'DESCRIÇÃO'], [420, 'MOVIMENTO'], [500, 'SALDO CONTROLO']]),
+      ...row(640, [[30, '30-12-2026'], [90, '28-12-2026'], [160, 'COMPRA MB CARTAO ****171* CONTINENTE MODELO TROFA'], [420, '- 15,48 €'], [500, '- 1.254,84 €']]),
+      ...row(620, [[30, '29-12-2026'], [90, '29-12-2026'], [160, 'TRF IMEDIATA SEPA+ DE IANCA OLIVEIRA CUNHA'], [420, '+ 31,00 €'], [500, '- 1.224,46 €']])
+    ];
+
+    const { candidates, statementMeta } = engine.parsePDFStatementDetailed([page], engine.DEFAULT_PT_RULES, new Set());
+    assert.equal(candidates.length, 2);
+    assert.equal(candidates[0].type, 'debit');
+    assert.equal(candidates[0].date, '2026-12-28');
+    assert.equal(candidates[0].amount, 15.48);
+    assert.equal(candidates[0].category, 'Alimentação');
+
+    assert.equal(candidates[1].type, 'credit');
+    assert.equal(candidates[1].date, '2026-12-29');
+    assert.equal(candidates[1].amount, 31);
+    assert.equal(candidates[1].category, engine.INCOME_CATEGORY);
+
+    assert.equal(statementMeta.accountingBalance, -1265.97);
+    assert.equal(statementMeta.pendingHolds, 99.19);
+    assert.equal(statementMeta.availableBalance, -1365.16);
+    assert.equal(statementMeta.authorizedBalance, 534.84);
+    assert.equal(statementMeta.creditLimit, 1900);
+  });
 });
 
 describe('CSV export builder (Excel PT)', () => {
