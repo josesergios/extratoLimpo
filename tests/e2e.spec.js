@@ -37,7 +37,7 @@ test.describe('ExtratoLimpo PWA — End-to-End', () => {
 
     await page.click('#btn-confirm-import');
     await expect(page.locator('#modal-import')).toBeHidden();
-    await expect(page.locator('#toast-container')).toContainText('5 novos gastos importados, 0 duplicados ignorados.');
+    await expect(page.locator('#toast-container')).toContainText('5 novos movimentos importados, 0 duplicados ignorados.');
     await expect(page.locator('#nav-triage-badge')).toHaveText('3');
 
     // 2. Re-import same CSV -> 100% deduplicated

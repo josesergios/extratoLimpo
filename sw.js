@@ -1,14 +1,14 @@
-const CACHE_NAME = 'extratolimpo-v15';
+const CACHE_NAME = 'extratolimpo-v16';
 
 const CORE_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=15',
-  './engine.js?v=15',
-  './app.js?v=15',
-  './firebase-sync.js?v=15',
+  './styles.css?v=16',
+  './engine.js?v=16',
+  './app.js?v=16',
+  './firebase-sync.js?v=16',
   './firebase-applet-config.json',
-  './manifest.json?v=15',
+  './manifest.json?v=16',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png'
@@ -21,6 +21,14 @@ const NETWORK_ONLY_HOSTS = [
   'apis.google.com',
   'accounts.google.com',
   'firebaseapp.com'
+];
+
+const ALLOWED_EXTERNAL_CACHE_HOSTS = [
+  'cdn.jsdelivr.net',
+  'cdnjs.cloudflare.com',
+  'fonts.googleapis.com',
+  'fonts.gstatic.com',
+  'www.gstatic.com'
 ];
 
 self.addEventListener('install', (event) => {
@@ -44,7 +52,7 @@ self.addEventListener('activate', (event) => {
 });
 
 // Network-first for same-origin app shell (prevents stale HTML/CSS mismatch);
-// Cache-first for external CDN assets; Network-only for Firebase Auth/Firestore APIs.
+// Cache-first only for allowlisted external CDN assets; Network-only for Firebase Auth/Firestore APIs.
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -80,6 +88,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  const isAllowedExternal = ALLOWED_EXTERNAL_CACHE_HOSTS.includes(url.hostname);
+  if (!isAllowedExternal) {
+    return;
+  }
+
   event.respondWith(
     caches.match(request).then((cachedResponse) => {
       if (cachedResponse) {
@@ -88,10 +101,7 @@ self.addEventListener('fetch', (event) => {
 
       return fetch(request)
         .then((networkResponse) => {
-          if (
-            networkResponse &&
-            (networkResponse.status === 200 || networkResponse.type === 'opaque')
-          ) {
+          if (networkResponse && networkResponse.status === 200 && networkResponse.type !== 'opaque') {
             const responseToCache = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
               cache.put(request, responseToCache).catch(() => {});

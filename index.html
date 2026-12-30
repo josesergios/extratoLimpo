@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="ExtratoLimpo" />
   <title>ExtratoLimpo — Gestor de Gastos</title>
 
-  <link rel="manifest" href="./manifest.json?v=15" />
+  <link rel="manifest" href="./manifest.json?v=16" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="apple-touch-icon" href="./icons/icon-192.png" />
 
@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="./styles.css?v=15" />
+  <link rel="stylesheet" href="./styles.css?v=16" />
 </head>
 <body>
   <div class="app-shell">
@@ -66,7 +66,7 @@
     <!-- ==================== MAIN CONTENT ==================== -->
     <main class="app-main">
       <!-- TAB 1: RESUMO -->
-      <section class="tab-panel active" id="tab-resumo" aria-labelledby="nav-resumo">
+      <section class="tab-panel active" id="tab-resumo" role="tabpanel" aria-labelledby="nav-resumo">
         <!-- Home Cloud Sync Status Bar -->
         <div class="home-cloud-bar" id="home-cloud-bar" role="status">
           <div class="home-cloud-left">
@@ -137,7 +137,7 @@
               <span class="account-metric-sub tabular-nums" id="acc-limit-sub">Limite: 1.900,00 € · Cativo: 0,00 €</span>
             </div>
           </div>
-          <div class="progress-track account-progress" aria-label="Uso do limite de crédito">
+          <div class="progress-track account-progress" id="acc-limit-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Uso do limite de crédito">
             <div class="progress-fill" id="acc-limit-fill" style="width: 0%"></div>
           </div>
         </div>
@@ -222,7 +222,7 @@
       </section>
 
       <!-- TAB 2: TRIAGEM (INBOX) -->
-      <section class="tab-panel" id="tab-triagem" aria-labelledby="nav-triagem">
+      <section class="tab-panel" id="tab-triagem" role="tabpanel" aria-labelledby="nav-triagem">
         <div class="page-head">
           <div>
             <h2 class="page-title">Triagem de Extrato</h2>
@@ -245,7 +245,7 @@
       </section>
 
       <!-- TAB 3: AJUSTES -->
-      <section class="tab-panel" id="tab-ajustes" aria-labelledby="nav-ajustes">
+      <section class="tab-panel" id="tab-ajustes" role="tabpanel" aria-labelledby="nav-ajustes">
         <div class="page-head">
           <div>
             <h2 class="page-title">Ajustes &amp; Regras</h2>
@@ -320,7 +320,7 @@
           <div class="settings-card-head">
             <div>
               <h3>Dados e Portabilidade</h3>
-              <span class="label-muted">Armazenamento 100% local no dispositivo</span>
+              <span class="label-muted" id="storage-mode-sub">Armazenamento 100% local no dispositivo</span>
             </div>
           </div>
 
@@ -422,7 +422,7 @@
                 </span>
                 <div>
                   <div class="action-title">Limpar Dados</div>
-                  <div class="action-sub">Remove todos os lançamentos guardados</div>
+                  <div class="action-sub">Remove lançamentos e zera saldos (mantém regras e limite)</div>
                 </div>
               </div>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
@@ -431,7 +431,7 @@
         </div>
 
         <p class="privacy-note">
-          ExtratoLimpo v1.15 · Os extratos são processados localmente no navegador. Com login Google opcional, apenas a sua conta acede aos dados na sua nuvem privada (Firebase).
+          ExtratoLimpo v1.16 · Os extratos são processados localmente no navegador. Com login Google opcional, apenas a sua conta acede aos dados na sua nuvem privada (Firebase).
         </p>
       </section>
     </main>
@@ -445,8 +445,8 @@
     </button>
 
     <!-- ==================== BOTTOM NAVIGATION ==================== -->
-    <nav class="bottom-nav" aria-label="Navegação principal">
-      <button type="button" class="nav-item active" id="nav-resumo" data-tab="resumo" aria-selected="true">
+    <nav class="bottom-nav" role="tablist" aria-label="Navegação principal">
+      <button type="button" class="nav-item active" id="nav-resumo" role="tab" data-tab="resumo" aria-controls="tab-resumo" aria-selected="true">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21.21 15.89A10 10 0 1 1 8 2.83"/>
           <path d="M22 12A10 10 0 0 0 12 2v10z"/>
@@ -454,7 +454,7 @@
         <span>Resumo</span>
       </button>
 
-      <button type="button" class="nav-item" id="nav-triagem" data-tab="triagem" aria-selected="false">
+      <button type="button" class="nav-item" id="nav-triagem" role="tab" data-tab="triagem" aria-controls="tab-triagem" aria-selected="false">
         <div class="nav-icon-wrap">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/>
@@ -465,7 +465,7 @@
         <span>Triagem</span>
       </button>
 
-      <button type="button" class="nav-item" id="nav-ajustes" data-tab="ajustes" aria-selected="false">
+      <button type="button" class="nav-item" id="nav-ajustes" role="tab" data-tab="ajustes" aria-controls="tab-ajustes" aria-selected="false">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"/>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -648,8 +648,8 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" integrity="sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
-  <script src="./engine.js?v=15" defer></script>
-  <script type="module" src="./firebase-sync.js?v=15"></script>
-  <script src="./app.js?v=15" defer></script>
+  <script src="./engine.js?v=16" defer></script>
+  <script type="module" src="./firebase-sync.js?v=16"></script>
+  <script src="./app.js?v=16" defer></script>
 </body>
 </html>

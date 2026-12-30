@@ -155,11 +155,22 @@
   function suggestRuleKeyword(description) {
     const norm = normalizeText(cleanBankDescription(description));
     if (!norm) return '';
+
+    // Strip generic Portuguese bank transfer / payment boilerplate so rules target the beneficiary/merchant
+    const stripped = norm
+      .replace(
+        /^(?:(?:comissao|com)\s+s\s+)?(?:trf|transf(?:erencia)?)\s+(?:imediata|sepa|mbway|bancaria|interna)?(?:\s+(?:c\s+cartao|cartao|mbway|app|terceiros|de|para|a\s+favor\s+de|p))*(?:\s+|$)/i,
+        ''
+      )
+      .replace(/^(?:pag(?:amento)?(?:\s+de)?\s+(?:servicos|compras|estado)|compra\s+mb)\s+/i, '')
+      .trim();
+
+    const base = stripped.length >= 2 ? stripped : norm;
     const trailingNoise = new Set([
       'lda', 'sa', 'unipessoal', 'portugal', 'lisboa', 'porto',
       'coimbra', 'braga', 'faro', 'loja', 'online', 'pt', 'eur'
     ]);
-    const tokens = norm.split(' ').filter(Boolean);
+    const tokens = base.split(' ').filter(Boolean);
     while (
       tokens.length > 1 &&
       (trailingNoise.has(tokens[tokens.length - 1]) || /^\d+$/.test(tokens[tokens.length - 1]))
@@ -955,136 +966,17 @@
     );
   }
 
-  function parsePDFTextLines(lines, rules, existingHashesSet) {
-    const existingHashes = existingHashesSet || new Set();
-    const batchCounts = new Map();
-    const rawEntries = [];
-
-    let prevSaldo = null;
-    let currentEntry = null;
-
-    for (const line of lines) {
-      const normLine = normalizeText(line);
-      if (!normLine) continue;
-
-      if (normLine.includes('saldo anterior')) {
-        const mSaldo = [...line.matchAll(PDF_AMOUNT_TOKEN_RE)];
-        if (mSaldo.length > 0) prevSaldo = parseEuroNumber(mSaldo[mSaldo.length - 1][0]);
-        currentEntry = null;
-        continue;
-      }
-
-      const m = line.match(PDF_DATE_START_RE);
-      if (!m) {
-        if (PDF_IGNORE_LINE_RE.test(normLine)) {
-          currentEntry = null;
-          continue;
-        }
-        const hasMoney = PDF_AMOUNT_TOKEN_RE.test(line);
-        PDF_AMOUNT_TOKEN_RE.lastIndex = 0;
-        if (currentEntry && !hasMoney && line.trim().length >= 2 && line.trim().length <= 70) {
-          currentEntry.rawDescription += ' ' + line.trim();
-        } else {
-          currentEntry = null;
-        }
-        continue;
-      }
-
-      if (PDF_BALANCE_LINE_RE.test(normLine)) {
-        currentEntry = null;
-        continue;
-      }
-
-      const dateISO = parseDateFlexible(m[2] || m[1]) || parseDateFlexible(m[1]);
-      if (!dateISO) {
-        currentEntry = null;
-        continue;
-      }
-
-      const rest = m[3];
-      const moneyMatches = [...rest.matchAll(PDF_AMOUNT_TOKEN_RE)];
-      if (moneyMatches.length === 0) {
-        currentEntry = null;
-        continue;
-      }
-
-      let chosenMatch = null;
-      let chosenVal = NaN;
-      let currSaldo = null;
-
-      if (moneyMatches.length >= 2) {
-        currSaldo = parseEuroNumber(moneyMatches[moneyMatches.length - 1][0]);
-        const candidateMatches = moneyMatches.slice(0, moneyMatches.length - 1);
-        const negMatch = candidateMatches.find((tok) => parseEuroNumber(tok[0]) < 0);
-
-        if (negMatch) {
-          chosenMatch = negMatch;
-          chosenVal = parseEuroNumber(negMatch[0]);
-        } else {
-          const lastCand = candidateMatches[candidateMatches.length - 1];
-          const val = parseEuroNumber(lastCand[0]);
-          let isDebit = false;
-
-          if (prevSaldo !== null && !isNaN(currSaldo)) {
-            const diff = Math.round((prevSaldo - currSaldo) * 100);
-            const amtCents = Math.round(Math.abs(val) * 100);
-            if (Math.abs(diff - amtCents) <= 2) isDebit = true;
-            else if (Math.abs(diff + amtCents) <= 2) isDebit = false;
-            else isDebit = !PDF_CREDIT_HINT_RE.test(normalizeText(rest)) && val > 0;
-          } else {
-            isDebit = !PDF_CREDIT_HINT_RE.test(normalizeText(rest)) && val > 0;
-          }
-
-          if (isDebit) {
-            chosenMatch = lastCand;
-            chosenVal = -Math.abs(val);
-          }
-        }
-      } else {
-        const single = moneyMatches[0];
-        const val = parseEuroNumber(single[0]);
-        if (val < 0) {
-          chosenMatch = single;
-          chosenVal = val;
-        }
-      }
-
-      if (currSaldo !== null && !isNaN(currSaldo)) {
-        prevSaldo = currSaldo;
-      }
-
-      if (!chosenMatch || isNaN(chosenVal) || chosenVal === 0) {
-        currentEntry = null;
-        continue;
-      }
-
-      const rawDesc = rest.slice(0, chosenMatch.index).trim();
-      if (!rawDesc || rawDesc.length < 2) {
-        currentEntry = null;
-        continue;
-      }
-
-      currentEntry = {
-        type: 'debit',
-        date: dateISO,
-        amount: Math.round(Math.abs(chosenVal) * 100) / 100,
-        rawDescription: rawDesc
-      };
-      rawEntries.push(currentEntry);
-    }
-
-    return rawEntries.map((entry) =>
-      finalizeCandidate(entry, rules, existingHashes, batchCounts)
-    );
-  }
-
   function buildCSVContent(transactions) {
     const header = ['Data', 'Descrição', 'Categoria', 'Valor (EUR)'];
     const sorted = [...transactions].sort((a, b) => (a.date < b.date ? 1 : -1));
     const lines = [header.join(';')];
 
     for (const tx of sorted) {
-      const safeDesc = `"${String(tx.description || '').replace(/"/g, '""')}"`;
+      let rawDesc = String(tx.description || '');
+      if (/^[\t\r ]*[=+\-@]|^[\t\r]/.test(rawDesc)) {
+        rawDesc = `'${rawDesc}`;
+      }
+      const safeDesc = `"${rawDesc.replace(/"/g, '""')}"`;
       const catLabel = (CATEGORY_MAP[tx.category] || CATEGORY_MAP.Outros).label;
       const signed = tx.type === 'credit' ? Math.abs(Number(tx.amount) || 0) : -Math.abs(Number(tx.amount) || 0);
       const euroVal = signed.toFixed(2).replace('.', ',');
@@ -1117,7 +1009,6 @@
     extractSpreadsheetCandidates,
     parsePDFStatementDetailed,
     parsePDFStructuredPages,
-    parsePDFTextLines,
     buildCSVContent
   };
 });

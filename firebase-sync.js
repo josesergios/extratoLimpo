@@ -15,7 +15,7 @@ const FALLBACK_FIREBASE_CONFIG = {
 
 const FIREBASE_SDK_VERSION = '11.6.0';
 const SDK_BASE = `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}`;
-const LIVE_APP_URL = 'https://josesergios.github.io/extratoLimpo/';
+const LIVE_APP_URL = 'https://josesergios.github.io/extratolimpo/';
 
 let sdk = null;
 let app = null;
@@ -59,19 +59,10 @@ function notify(msg, type = 'info', duration = 3800) {
 
 function handleFirestoreError(error, operationType, path) {
   const errInfo = {
+    code: error?.code || 'unknown',
     error: error instanceof Error ? error.message : String(error),
     operationType,
-    path,
-    authInfo: {
-      userId: auth?.currentUser?.uid || null,
-      email: auth?.currentUser?.email || null,
-      emailVerified: auth?.currentUser?.emailVerified || false,
-      providerInfo: (auth?.currentUser?.providerData || []).map((p) => ({
-        providerId: p.providerId,
-        displayName: p.displayName,
-        email: p.email
-      }))
-    }
+    path
   };
   console.error('Firestore Error:', JSON.stringify(errInfo));
   emitStatus({
@@ -276,118 +267,138 @@ async function handleAuthStateChange(user) {
   const userRef = sdk.doc(db, 'users', uid);
   const txColRef = sdk.collection(db, 'users', uid, 'transactions');
 
-  try {
-    const [userSnap, txSnap] = await Promise.all([
-      sdk.getDoc(userRef),
-      sdk.getDocs(txColRef)
-    ]);
+  let initialUserSnap = null;
+  let initialTxSnap = null;
+  let initialHydrated = false;
+  let hydrating = false;
+  let latestUserDoc = null;
+  let latestTxs = [];
 
-    const localState = typeof hooks.getState === 'function' ? hooks.getState() : null;
-    const cloudHasUser = userSnap.exists();
-    const cloudTxDocs = txSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  async function runInitialHydration() {
+    if (initialHydrated || hydrating || !initialUserSnap || !initialTxSnap) return;
+    if (!currentUser || currentUser.uid !== uid) return;
+    hydrating = true;
 
-    if (!cloudHasUser && cloudTxDocs.length === 0 && localState) {
-      // First sign-in: migrate local data (excluding sample placeholders) to private Firestore
-      const userDoc = sanitizeUserDoc(uid, localState);
-      const ops = [{ type: 'set', ref: userRef, data: userDoc }];
-      const realLocalTxs = (localState.transactions || []).filter((t) => !t.isSample);
+    try {
+      const localState = typeof hooks.getState === 'function' ? hooks.getState() : null;
+      const cloudHasUser = initialUserSnap.exists();
+      const cloudTxDocs = initialTxSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
-      for (const tx of realLocalTxs) {
-        const txId = String(tx.id || `tx_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
-        const txDoc = sanitizeTransactionDoc(uid, tx);
-        ops.push({ type: 'set', ref: sdk.doc(db, 'users', uid, 'transactions', txId), data: txDoc });
-        lastCloudTxMap.set(txId, txFingerprint(txDoc));
-      }
+      if (!cloudHasUser && cloudTxDocs.length === 0 && localState) {
+        // First sign-in: migrate local data (excluding sample placeholders) to private Firestore
+        const userDoc = sanitizeUserDoc(uid, localState);
+        const ops = [{ type: 'set', ref: userRef, data: userDoc }];
+        const realLocalTxs = (localState.transactions || []).filter((t) => !t.isSample);
 
-      lastCloudUserHash = userDocFingerprint(userDoc);
-      await commitBatchedOps(ops);
-      notify(
-        realLocalTxs.length > 0
-          ? `Nuvem ativada! ${realLocalTxs.length} lançamentos enviados com segurança.`
-          : 'Nuvem privada ativada com sucesso!',
-        'success'
-      );
-    } else {
-      // Cloud already has data: merge any unsynced real local transactions (by hash) and apply cloud state
-      const cloudHashes = new Set(cloudTxDocs.map((t) => t.hash));
-      const localRealUnsynced = (localState?.transactions || []).filter(
-        (t) => !t.isSample && t.hash && !cloudHashes.has(t.hash)
-      );
-
-      if (localRealUnsynced.length > 0) {
-        const uploadOps = [];
-        for (const tx of localRealUnsynced) {
+        for (const tx of realLocalTxs) {
           const txId = String(tx.id || `tx_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
           const txDoc = sanitizeTransactionDoc(uid, tx);
-          uploadOps.push({ type: 'set', ref: sdk.doc(db, 'users', uid, 'transactions', txId), data: txDoc });
-          cloudTxDocs.push({ id: txId, ...txDoc });
+          ops.push({ type: 'set', ref: sdk.doc(db, 'users', uid, 'transactions', txId), data: txDoc });
+          lastCloudTxMap.set(txId, txFingerprint(txDoc));
         }
-        await commitBatchedOps(uploadOps);
-        notify(`${localRealUnsynced.length} lançamentos locais sincronizados para a nuvem.`, 'info');
+
+        lastCloudUserHash = userDocFingerprint(userDoc);
+        latestUserDoc = userDoc;
+        latestTxs = realLocalTxs;
+        await commitBatchedOps(ops);
+        notify(
+          realLocalTxs.length > 0
+            ? `Nuvem ativada! ${realLocalTxs.length} lançamentos enviados com segurança.`
+            : 'Nuvem privada ativada com sucesso!',
+          'success'
+        );
+      } else {
+        // Cloud already has data: merge any unsynced real local transactions (by hash) and apply cloud state
+        const cloudHashes = new Set(cloudTxDocs.map((t) => t.hash));
+        const localRealUnsynced = (localState?.transactions || []).filter(
+          (t) => !t.isSample && t.hash && !cloudHashes.has(t.hash)
+        );
+
+        if (localRealUnsynced.length > 0) {
+          const uploadOps = [];
+          for (const tx of localRealUnsynced) {
+            const txId = String(tx.id || `tx_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+            const txDoc = sanitizeTransactionDoc(uid, tx);
+            uploadOps.push({ type: 'set', ref: sdk.doc(db, 'users', uid, 'transactions', txId), data: txDoc });
+            cloudTxDocs.push({ id: txId, ...txDoc });
+          }
+          await commitBatchedOps(uploadOps);
+          notify(`${localRealUnsynced.length} lançamentos locais sincronizados para a nuvem.`, 'info');
+        }
+
+        lastCloudTxMap = new Map();
+        for (const tx of cloudTxDocs) {
+          lastCloudTxMap.set(tx.id, txFingerprint(tx));
+        }
+
+        const remoteUserData = cloudHasUser ? initialUserSnap.data() : null;
+        if (remoteUserData) {
+          lastCloudUserHash = userDocFingerprint(remoteUserData);
+        }
+
+        latestUserDoc = remoteUserData;
+        latestTxs = cloudTxDocs;
+        applyRemoteToApp(remoteUserData, cloudTxDocs);
       }
 
-      // Update local fingerprint cache
-      lastCloudTxMap = new Map();
-      for (const tx of cloudTxDocs) {
-        lastCloudTxMap.set(tx.id, txFingerprint(tx));
-      }
-
-      const remoteUserData = cloudHasUser ? userSnap.data() : null;
-      if (remoteUserData) {
-        lastCloudUserHash = userDocFingerprint(remoteUserData);
-      }
-
-      applyRemoteToApp(remoteUserData, cloudTxDocs);
+      initialHydrated = true;
+      emitStatus({
+        mode: 'synced',
+        message: 'Sincronizado na nuvem',
+        lastSyncAt: new Date().toISOString()
+      });
+    } catch (err) {
+      handleFirestoreError(err, 'get', `users/${uid}`);
+      notify('Não foi possível sincronizar agora. Os seus dados locais estão seguros.', 'error', 4500);
+    } finally {
+      hydrating = false;
     }
-
-    // Attach realtime listeners (gated inside authenticated branch)
-    let latestUserDoc = cloudHasUser ? userSnap.data() : null;
-    let latestTxs = cloudTxDocs;
-
-    unsubUserDoc = sdk.onSnapshot(
-      userRef,
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data();
-        const fp = userDocFingerprint(data);
-        if (fp === lastCloudUserHash) return;
-        lastCloudUserHash = fp;
-        latestUserDoc = data;
-        applyRemoteToApp(latestUserDoc, latestTxs);
-        emitStatus({ mode: 'synced', message: 'Sincronizado', lastSyncAt: new Date().toISOString() });
-      },
-      (err) => handleFirestoreError(err, 'get', `users/${uid}`)
-    );
-
-    unsubTxCol = sdk.onSnapshot(
-      txColRef,
-      (snap) => {
-        const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        let changed = docs.length !== lastCloudTxMap.size;
-        const nextMap = new Map();
-        for (const tx of docs) {
-          const fp = txFingerprint(tx);
-          nextMap.set(tx.id, fp);
-          if (lastCloudTxMap.get(tx.id) !== fp) changed = true;
-        }
-        if (!changed) return;
-        lastCloudTxMap = nextMap;
-        latestTxs = docs;
-        applyRemoteToApp(latestUserDoc, latestTxs);
-        emitStatus({ mode: 'synced', message: 'Sincronizado', lastSyncAt: new Date().toISOString() });
-      },
-      (err) => handleFirestoreError(err, 'list', `users/${uid}/transactions`)
-    );
-
-    emitStatus({
-      mode: 'synced',
-      message: 'Sincronizado na nuvem',
-      lastSyncAt: new Date().toISOString()
-    });
-  } catch (err) {
-    handleFirestoreError(err, 'get', `users/${uid}`);
-    notify('Não foi possível sincronizar agora. Os seus dados locais estão seguros.', 'error', 4500);
   }
+
+  unsubUserDoc = sdk.onSnapshot(
+    userRef,
+    (snap) => {
+      if (!initialHydrated) {
+        initialUserSnap = snap;
+        runInitialHydration();
+        return;
+      }
+      if (!snap.exists()) return;
+      const data = snap.data();
+      const fp = userDocFingerprint(data);
+      if (fp === lastCloudUserHash) return;
+      lastCloudUserHash = fp;
+      latestUserDoc = data;
+      applyRemoteToApp(latestUserDoc, latestTxs);
+      emitStatus({ mode: 'synced', message: 'Sincronizado', lastSyncAt: new Date().toISOString() });
+    },
+    (err) => handleFirestoreError(err, 'get', `users/${uid}`)
+  );
+
+  unsubTxCol = sdk.onSnapshot(
+    txColRef,
+    (snap) => {
+      if (!initialHydrated) {
+        initialTxSnap = snap;
+        runInitialHydration();
+        return;
+      }
+      const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      let changed = docs.length !== lastCloudTxMap.size;
+      const nextMap = new Map();
+      for (const tx of docs) {
+        const fp = txFingerprint(tx);
+        nextMap.set(tx.id, fp);
+        if (lastCloudTxMap.get(tx.id) !== fp) changed = true;
+      }
+      if (!changed) return;
+      lastCloudTxMap = nextMap;
+      latestTxs = docs;
+      applyRemoteToApp(latestUserDoc, latestTxs);
+      emitStatus({ mode: 'synced', message: 'Sincronizado', lastSyncAt: new Date().toISOString() });
+    },
+    (err) => handleFirestoreError(err, 'list', `users/${uid}/transactions`)
+  );
 }
 
 function applyRemoteToApp(userDoc, txDocs) {

@@ -202,14 +202,19 @@
   }
 
   // ==================== TOAST NOTIFICATIONS ====================
-  function showToast(message, type = 'success', duration = 3600) {
+  function showToast(message, type = 'success', duration = 3600, action = null) {
     const container = $('#toast-container');
     const toast = document.createElement('div');
     toast.className = `toast ${type}`;
     toast.setAttribute('role', 'status');
+    const actionBtnHTML =
+      action && action.label
+        ? `<button type="button" class="toast-action">${escapeHTML(action.label)}</button>`
+        : '';
     toast.innerHTML = `
       <span class="toast-dot"></span>
       <span class="toast-msg">${escapeHTML(message)}</span>
+      ${actionBtnHTML}
       <button type="button" class="toast-close" aria-label="Fechar notificação" title="Fechar">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
@@ -228,6 +233,13 @@
     };
 
     const timer = setTimeout(dismiss, duration);
+    if (action && typeof action.onClick === 'function') {
+      toast.querySelector('.toast-action')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        action.onClick();
+        dismiss();
+      });
+    }
     toast.querySelector('.toast-close').addEventListener('click', (e) => {
       e.stopPropagation();
       dismiss();
@@ -239,6 +251,12 @@
   async function handleFileUpload(file) {
     if (!file) return;
     const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const importBtn = $('#btn-import-trigger');
+    const importLabel = importBtn?.querySelector('span');
+    const prevLabel = importLabel?.textContent || 'Importar Extrato';
+
+    if (importBtn) importBtn.disabled = true;
+    if (importLabel) importLabel.textContent = 'A ler...';
 
     try {
       if (ext === 'pdf') {
@@ -251,6 +269,9 @@
     } catch (err) {
       console.error('Erro na importação:', err);
       showToast(`Erro ao ler ficheiro: ${err.message || 'formato inválido'}`, 'error', 4500);
+    } finally {
+      if (importBtn) importBtn.disabled = false;
+      if (importLabel) importLabel.textContent = prevLabel;
     }
   }
 
@@ -589,8 +610,13 @@
     closeModal('modal-import');
     renderAll();
 
+    const pendingImported = newRecords.filter(
+      (r) => r.type !== 'credit' && r.category === PENDING_CATEGORY
+    ).length;
+    const pendingSnippet = pendingImported > 0 ? ` (${pendingImported} p/ triagem)` : '';
+
     showToast(
-      `${newRecords.length} novos gastos importados, ${dupCount} duplicados ignorados.`,
+      `${newRecords.length} novos movimentos importados, ${dupCount} duplicados ignorados.${pendingSnippet}`,
       'success',
       4500
     );
@@ -625,6 +651,7 @@
     fill.classList.remove('warn', 'over');
     if (pos.limitUsedPct >= 90) fill.classList.add('over');
     else if (pos.limitUsedPct >= 70) fill.classList.add('warn');
+    $('#acc-limit-track')?.setAttribute('aria-valuenow', String(Math.round(pos.limitUsedPct)));
   }
 
   function renderResumo() {
@@ -782,7 +809,6 @@
     }
 
     legendEl.innerHTML = entries
-      .slice(0, 5)
       .map((e) => {
         const isActive = state.categoryFilter === e.catId;
         const isDimmed = state.categoryFilter && !isActive;
@@ -810,8 +836,14 @@
         : e.meta.color
     );
 
+    state.chartEntries = entries;
+
     if (state.chart) {
-      state.chart.destroy();
+      state.chart.data.labels = labels;
+      state.chart.data.datasets[0].data = data;
+      state.chart.data.datasets[0].backgroundColor = colors;
+      state.chart.update('active');
+      return;
     }
 
     state.chart = new window.Chart(canvas.getContext('2d'), {
@@ -832,7 +864,7 @@
         responsive: true,
         maintainAspectRatio: true,
         cutout: '70%',
-        animation: { duration: 260 },
+        animation: { duration: 220 },
         plugins: {
           legend: { display: false },
           tooltip: {
@@ -843,15 +875,20 @@
             borderWidth: 1,
             padding: 10,
             callbacks: {
-              label: (ctx) => ` ${formatEuro(ctx.parsed)} (${entries[ctx.dataIndex].pct}%)`
+              label: (ctx) => {
+                const entry = state.chartEntries?.[ctx.dataIndex];
+                const pctStr = entry ? ` (${entry.pct}%)` : '';
+                return ` ${formatEuro(ctx.parsed)}${pctStr}`;
+              }
             }
           }
         },
         onClick: (_evt, elements) => {
           if (elements && elements.length > 0) {
             const idx = elements[0].index;
-            const clickedCat = entries[idx].catId;
-            state.categoryFilter = state.categoryFilter === clickedCat ? null : clickedCat;
+            const entry = state.chartEntries?.[idx];
+            if (!entry) return;
+            state.categoryFilter = state.categoryFilter === entry.catId ? null : entry.catId;
             renderResumo();
           }
         }
@@ -860,18 +897,27 @@
   }
 
   // ==================== RENDERING: TRIAGEM (INBOX) ====================
+  function updateTriageBadge() {
+    const pendingCount = state.transactions.filter(
+      (tx) => tx.type !== 'credit' && tx.category === PENDING_CATEGORY
+    ).length;
+
+    const badge = $('#nav-triage-badge');
+    if (pendingCount > 0) {
+      badge.textContent = pendingCount > 99 ? '99+' : String(pendingCount);
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+    return pendingCount;
+  }
+
   function renderTriagem() {
     const pending = state.transactions
       .filter((tx) => tx.type !== 'credit' && tx.category === PENDING_CATEGORY)
       .sort((a, b) => (a.date < b.date ? 1 : -1));
 
-    const badge = $('#nav-triage-badge');
-    if (pending.length > 0) {
-      badge.textContent = pending.length > 99 ? '99+' : String(pending.length);
-      badge.classList.remove('hidden');
-    } else {
-      badge.classList.add('hidden');
-    }
+    updateTriageBadge();
 
     $('#triage-count-pill').textContent = `${pending.length} ${pending.length === 1 ? 'pendente' : 'pendentes'}`;
 
@@ -908,10 +954,23 @@
               <div class="triage-amount tabular-nums">-${formatEuro(tx.amount)}</div>
             </div>
 
+            <div class="triage-name-row">
+              <label for="triage-name-${tx.id}">Nome:</label>
+              <input
+                type="text"
+                id="triage-name-${tx.id}"
+                class="triage-name-input"
+                data-triage-name-tx="${tx.id}"
+                value="${escapeHTML(tx.description)}"
+                placeholder="Nome do lançamento"
+                aria-label="Nome do lançamento"
+              />
+            </div>
+
             <div class="triage-rule-box">
               <label class="checkbox-row">
                 <input type="checkbox" class="triage-rule-check" checked />
-                <span>Criar regra automática para este estabelecimento</span>
+                <span>Criar regra automática para futuras importações</span>
               </label>
               <div class="triage-keyword-row">
                 <span>Regra:</span>
@@ -930,8 +989,13 @@
     const tx = state.transactions.find((t) => t.id === txId);
     if (!tx) return;
 
+    const editedName = cardEl.querySelector('.triage-name-input')?.value.trim();
+    if (editedName) {
+      tx.description = editedName;
+    }
+
     const createRule = cardEl.querySelector('.triage-rule-check')?.checked ?? true;
-    const keywordInput = cardEl.querySelector('.triage-keyword-input')?.value || tx.description;
+    const keywordInput = cardEl.querySelector('.triage-keyword-input')?.value || tx.rawDescription || tx.description;
     const cleanKw = normalizeText(keywordInput);
 
     tx.category = category;
@@ -941,7 +1005,7 @@
       addOrUpdateRule(cleanKw, category);
       for (const other of state.transactions) {
         if (other.id !== tx.id && other.type !== 'credit' && other.category === PENDING_CATEGORY) {
-          const matched = matchRule(other.description, [{ keyword: cleanKw, category }]);
+          const matched = matchRule(other.rawDescription || other.description, [{ keyword: cleanKw, category }]);
           if (matched) {
             other.category = category;
             cascadedCount++;
@@ -1033,22 +1097,83 @@
     try {
       const text = await file.text();
       const data = JSON.parse(text);
-      if (!Array.isArray(data.transactions) || !Array.isArray(data.rules)) {
+      if (!data || typeof data !== 'object' || !Array.isArray(data.transactions) || !Array.isArray(data.rules)) {
         throw new Error('Estrutura de backup inválida.');
       }
-      state.transactions = data.transactions;
-      state.rules = data.rules;
-      if (data.monthlyGoal) state.monthlyGoal = Number(data.monthlyGoal) || 800;
-      if (data.account) {
+
+      const validCategoryIds = new Set(Object.keys(CATEGORY_MAP));
+      const sanitizedTxs = [];
+      for (const raw of data.transactions.slice(0, 10000)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const dateStr = typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date) ? raw.date : null;
+        const amount = Math.round(Math.abs(Number(raw.amount)) * 100) / 100;
+        const desc = typeof raw.description === 'string' ? raw.description.trim().slice(0, 200) : '';
+        if (!dateStr || !Number.isFinite(amount) || amount <= 0 || amount > 10000000 || !desc) continue;
+
+        const type = raw.type === 'credit' ? 'credit' : 'debit';
+        const rawCat = typeof raw.category === 'string' ? raw.category.trim() : '';
+        const category =
+          type === 'credit'
+            ? INCOME_CATEGORY
+            : validCategoryIds.has(rawCat)
+              ? rawCat
+              : PENDING_CATEGORY;
+        const id =
+          typeof raw.id === 'string' && raw.id.trim()
+            ? raw.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)
+            : generateId();
+        const rawDesc =
+          typeof raw.rawDescription === 'string' && raw.rawDescription.trim()
+            ? raw.rawDescription.trim().slice(0, 300)
+            : desc;
+        const hash =
+          typeof raw.hash === 'string' && raw.hash.trim()
+            ? raw.hash.trim().slice(0, 64)
+            : generateTxHash(dateStr, amount, type === 'credit' ? `cr:${rawDesc}` : rawDesc);
+
+        sanitizedTxs.push({
+          id,
+          type,
+          date: dateStr,
+          description: desc,
+          rawDescription: rawDesc,
+          amount,
+          category,
+          hash,
+          isSample: Boolean(raw.isSample)
+        });
+      }
+
+      const seenKw = new Set();
+      const sanitizedRules = [];
+      for (const r of data.rules.slice(0, 300)) {
+        if (!r || typeof r !== 'object') continue;
+        const kw = normalizeText(typeof r.keyword === 'string' ? r.keyword : '').slice(0, 80);
+        const cat = typeof r.category === 'string' ? r.category.trim() : '';
+        if (kw.length < 2 || !validCategoryIds.has(cat) || cat === PENDING_CATEGORY || cat === INCOME_CATEGORY) continue;
+        if (seenKw.has(kw)) continue;
+        seenKw.add(kw);
+        sanitizedRules.push({ keyword: kw, category: cat });
+      }
+
+      state.transactions = sanitizedTxs;
+      state.rules = sanitizedRules;
+      if (data.monthlyGoal !== undefined) {
+        const g = Number(data.monthlyGoal);
+        if (Number.isFinite(g) && g >= 1 && g <= 1000000) {
+          state.monthlyGoal = Math.round(g * 100) / 100;
+        }
+      }
+      if (data.account && typeof data.account === 'object') {
         state.account = {
-          creditLimit: Math.max(0, Number(data.account.creditLimit) || 0),
-          accountingBalance: Number(data.account.accountingBalance) || 0,
-          pendingHolds: Math.max(0, Number(data.account.pendingHolds) || 0)
+          creditLimit: Math.min(10000000, Math.max(0, Number(data.account.creditLimit) || 0)),
+          accountingBalance: Math.min(10000000, Math.max(-10000000, Number(data.account.accountingBalance) || 0)),
+          pendingHolds: Math.min(10000000, Math.max(0, Number(data.account.pendingHolds) || 0))
         };
       }
       saveState();
       renderAll();
-      showToast(`Backup restaurado (${state.transactions.length} lançamentos).`, 'success');
+      showToast(`Backup restaurado (${state.transactions.length} lançamentos, ${state.rules.length} regras).`, 'success');
     } catch (err) {
       showToast(`Erro ao importar JSON: ${err.message}`, 'error');
     }
@@ -1066,12 +1191,21 @@
   }
 
   // ==================== MODALS & NAVIGATION ====================
+  let lastModalTrigger = null;
+
   function openModal(id) {
+    if (document.activeElement && document.activeElement instanceof HTMLElement) {
+      lastModalTrigger = document.activeElement;
+    }
     $(`#${id}`).classList.remove('hidden');
   }
 
   function closeModal(id) {
     $(`#${id}`).classList.add('hidden');
+    if (lastModalTrigger && document.contains(lastModalTrigger)) {
+      lastModalTrigger.focus();
+      lastModalTrigger = null;
+    }
   }
 
   function setTransactionTypeUI(type) {
@@ -1135,6 +1269,10 @@
 
     $('#month-bar').classList.toggle('hidden', tabName !== 'resumo');
     $('#fab-add').classList.toggle('hidden', tabName !== 'resumo');
+
+    if (tabName === 'resumo') renderResumo();
+    else if (tabName === 'triagem') renderTriagem();
+    else if (tabName === 'ajustes') renderAjustes();
   }
 
   function populateCategorySelects() {
@@ -1146,9 +1284,10 @@
   }
 
   function renderAll() {
-    renderResumo();
-    renderTriagem();
-    renderAjustes();
+    updateTriageBadge();
+    if (state.activeTab === 'resumo') renderResumo();
+    else if (state.activeTab === 'triagem') renderTriagem();
+    else if (state.activeTab === 'ajustes') renderAjustes();
   }
 
   // ==================== EVENT LISTENERS ====================
@@ -1242,10 +1381,22 @@
         const tx = state.transactions.find((t) => t.id === id);
         if (tx) openTransactionModal(tx);
       } else if (action === 'delete') {
-        state.transactions = state.transactions.filter((t) => t.id !== id);
+        const removedIdx = state.transactions.findIndex((t) => t.id === id);
+        if (removedIdx === -1) return;
+        const [removedTx] = state.transactions.splice(removedIdx, 1);
         saveState();
         renderAll();
-        showToast('Lançamento excluído.', 'info');
+        showToast('Lançamento excluído.', 'info', 5500, {
+          label: 'Desfazer',
+          onClick: () => {
+            if (!state.transactions.some((t) => t.id === removedTx.id)) {
+              state.transactions.splice(Math.min(removedIdx, state.transactions.length), 0, removedTx);
+              saveState();
+              renderAll();
+              showToast('Lançamento restaurado.', 'success', 2500);
+            }
+          }
+        });
       }
     });
 
@@ -1298,7 +1449,9 @@
           existing.description = description;
           existing.date = date;
           existing.category = category;
-          existing.hash = generateTxHash(date, amount, hashSeed);
+          if (!existing.hash) {
+            existing.hash = generateTxHash(date, amount, hashSeed);
+          }
         }
         showToast('Lançamento atualizado.', 'success');
       } else {
@@ -1353,6 +1506,44 @@
       const cat = chip.dataset.triageCat;
       const card = chip.closest('.triage-card');
       handleTriageCategorize(txId, cat, card);
+    });
+
+    $('#triage-list').addEventListener('input', (e) => {
+      const nameInput = e.target.closest('.triage-name-input');
+      if (!nameInput) return;
+      const card = nameInput.closest('.triage-card');
+      const descEl = card?.querySelector('.triage-desc');
+      const val = nameInput.value.trim();
+      if (descEl && val) descEl.textContent = val;
+    });
+
+    $('#triage-list').addEventListener('change', (e) => {
+      const nameInput = e.target.closest('.triage-name-input');
+      if (nameInput) {
+        const txId = nameInput.dataset.triageNameTx;
+        const tx = state.transactions.find((t) => t.id === txId);
+        const val = nameInput.value.trim();
+        if (tx && val && val !== tx.description) {
+          tx.description = val;
+          saveState();
+          renderResumo();
+        } else if (tx && !val) {
+          nameInput.value = tx.description;
+          const descEl = nameInput.closest('.triage-card')?.querySelector('.triage-desc');
+          if (descEl) descEl.textContent = tx.description;
+        }
+        return;
+      }
+
+      const ruleCheck = e.target.closest('.triage-rule-check');
+      if (ruleCheck) {
+        const box = ruleCheck.closest('.triage-rule-box');
+        const kwRow = box?.querySelector('.triage-keyword-row');
+        const kwInput = box?.querySelector('.triage-keyword-input');
+        const enabled = ruleCheck.checked;
+        if (kwRow) kwRow.classList.toggle('is-disabled', !enabled);
+        if (kwInput) kwInput.disabled = !enabled;
+      }
     });
 
     $('#form-add-rule').addEventListener('submit', (e) => {
@@ -1436,7 +1627,7 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        $$('.modal-overlay:not(.hidden)').forEach((m) => m.classList.add('hidden'));
+        $$('.modal-overlay:not(.hidden)').forEach((m) => closeModal(m.id));
       }
     });
 
@@ -1557,6 +1748,13 @@
       sub.textContent = status?.message || 'Apenas neste dispositivo · Grátis';
     }
 
+    const storageSub = $('#storage-mode-sub');
+    if (storageSub) {
+      storageSub.textContent = user
+        ? 'Sincronizado na nuvem privada + cópia local'
+        : 'Armazenamento 100% local no dispositivo';
+    }
+
     if (user && signedInBox && signedOutBox) {
       signedOutBox.classList.add('hidden');
       signedInBox.classList.remove('hidden');
@@ -1588,7 +1786,7 @@
           pendingHolds: Math.max(0, Number(userDoc.account.pendingHolds) || 0)
         };
       }
-      if (Array.isArray(userDoc.rules) && userDoc.rules.length > 0) {
+      if (Array.isArray(userDoc.rules)) {
         state.rules = userDoc.rules.map((r) => ({
           keyword: String(r.keyword || ''),
           category: String(r.category || 'Outros')

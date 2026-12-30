@@ -183,20 +183,21 @@ describe('Spreadsheet (CSV/XLSX) Novo Banco detection & extraction', () => {
 });
 
 describe('PDF line parser (Novo Banco PT patterns)', () => {
-  it('extracts debits from reconstructed PDF lines while ignoring headers, credits, and running balances', () => {
-    const pdfLines = [
-      'NOVO BANCO - EXTRATO INTEGRADO',
-      'IBAN PT50 0007 0000 0000 0000 0000 0',
-      'Data Mov. Data Valor Descritivo Montante Saldo',
-      '01/12/2026 SALDO ANTERIOR 1.500,00',
-      '12/12/2026 12/12/2026 COMPRA C.DEB CONTINENTE MODELO -64,85 1.435,15',
-      '14-12-2026 14-12-2026 DEB.DIR. EDP COMERCIAL -48,90 1.386,25',
-      '15/12/2026 15/12/2026 VENCIMENTO EMPRESA 2.100,00 3.486,25',
-      '16/12/2026 16/12/2026 COMPRA MB RESTAURANTE O FAROL 28,50 3.457,75',
-      'Página 1 de 1'
+  it('extracts debits from structured PDF lines while ignoring headers, credits, and running balances', () => {
+    const row = (y, cols) => cols.map(([x, str]) => ({ x, y, str }));
+    const page = [
+      ...row(760, [[40, 'NOVO BANCO - EXTRATO INTEGRADO']]),
+      ...row(740, [[40, 'IBAN PT50 0007 0000 0000 0000 0000 0']]),
+      ...row(720, [[40, 'Data Mov.'], [110, 'Data Valor'], [180, 'Descritivo'], [420, 'Montante'], [510, 'Saldo']]),
+      ...row(700, [[40, '01/12/2026'], [180, 'SALDO ANTERIOR'], [510, '1.500,00']]),
+      ...row(680, [[40, '12/12/2026'], [110, '12/12/2026'], [180, 'COMPRA C.DEB CONTINENTE MODELO'], [420, '-64,85'], [510, '1.435,15']]),
+      ...row(660, [[40, '14-12-2026'], [110, '14-12-2026'], [180, 'DEB.DIR. EDP COMERCIAL'], [420, '-48,90'], [510, '1.386,25']]),
+      ...row(640, [[40, '15/12/2026'], [110, '15/12/2026'], [180, 'VENCIMENTO EMPRESA'], [420, '+2.100,00'], [510, '3.486,25']]),
+      ...row(620, [[40, '16/12/2026'], [110, '16/12/2026'], [180, 'COMPRA MB RESTAURANTE O FAROL'], [420, '-28,50'], [510, '3.457,75']]),
+      ...row(40, [[480, 'Página 1 de 1']])
     ];
 
-    const parsed = engine.parsePDFTextLines(pdfLines, engine.DEFAULT_PT_RULES, new Set());
+    const parsed = engine.parsePDFStructuredPages([page], engine.DEFAULT_PT_RULES, new Set());
     assert.equal(parsed.length, 3);
 
     assert.equal(parsed[0].date, '2026-12-12');
@@ -455,4 +456,27 @@ describe('CSV export builder (Excel PT)', () => {
     assert.equal(lines[1], '29/12/2026;"Salário";Entradas;1200,00');
     assert.equal(lines[2], '28/12/2026;"Café ""Central""";Alimentação;-4,50');
   });
+
+  it('guards against CSV Formula Injection for descriptions starting with =, +, -, @', () => {
+    const csv = engine.buildCSVContent([
+      { type: 'debit', date: '2026-12-28', description: '=SUM(A1:A2)', category: 'Outros', amount: 10 },
+      { type: 'debit', date: '2026-12-27', description: '+1234', category: 'Outros', amount: 5 }
+    ]);
+    const lines = csv.replace('\uFEFF', '').split('\r\n');
+    assert.equal(lines[1], '28/12/2026;"\'=SUM(A1:A2)";Outros;-10,00');
+    assert.equal(lines[2], '27/12/2026;"\'+1234";Outros;-5,00');
+  });
 });
+
+describe('suggestRuleKeyword — bank transfer boilerplate stripping', () => {
+  it('extracts beneficiary name from Novo Banco MBWay instant transfers instead of generic prefix', () => {
+    const kw = engine.suggestRuleKeyword('Trf Imediata C/cartao (mbway)-app Terceiros P/ Paulo P Conce');
+    assert.equal(kw, 'paulo p conce');
+  });
+
+  it('falls back safely when description only contains transfer boilerplate', () => {
+    const kw = engine.suggestRuleKeyword('Com S/ Trf Imediata C/cartao (mbway)-app Terceiros');
+    assert.ok(kw.length >= 2);
+  });
+});
+
