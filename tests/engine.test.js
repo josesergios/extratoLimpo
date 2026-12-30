@@ -231,8 +231,11 @@ describe('PDF line parser (Novo Banco PT patterns)', () => {
       // Cobrança Sdd Meo, Sa with Adc code touching 61,38 in the same text run -> Casa!
       ...row(536, [[30, '04.12.26'], [75, '04.12.26'], [120, 'Cobrança Sdd Meo, Sa'], [290, 'Adc 42677175874 61,38'], [520, '-843,12']]),
 
+      // Debit containing "Seguros" -> MUST NOT be dropped by section ignore filter!
+      ...row(526, [[30, '01.12.26'], [75, '29.11.26'], [120, 'Cobrança Sdd Tranquilidade Seguros'], [375, '100,66'], [520, '-943,78']]),
+
       // Crédito (Transferencia Imediata Cartao Visa) -> must be ignored
-      ...row(518, [[30, '04.12.26'], [75, '04.12.26'], [120, 'Transferencia Imediata Cartao Visa'], [455, '1,40'], [520, '-841,72']]),
+      ...row(510, [[30, '04.12.26'], [75, '04.12.26'], [120, 'Transferencia Imediata Cartao Visa'], [455, '1,40'], [520, '-942,38']]),
 
       // Footer / summary / non-movement sections -> must all be ignored
       ...row(495, [[300, 'TOTAL'], [375, '3.107,44'], [455, '2.264,90']]),
@@ -243,13 +246,13 @@ describe('PDF line parser (Novo Banco PT patterns)', () => {
     ];
 
     const parsed = engine.parsePDFStructuredPages([page1, page2], engine.DEFAULT_PT_RULES, new Set());
-    assert.equal(parsed.length, 5);
+    assert.equal(parsed.length, 6);
 
-    // 1st & 2nd: two genuine 0,30 purchases on 06.11.26 with distinct occurrence hashes
-    assert.equal(parsed[0].date, '2026-11-06');
+    // 1st & 2nd: two genuine 0,30 purchases using Data Valor (04.11.26) with distinct occurrence hashes
+    assert.equal(parsed[0].date, '2026-11-04');
     assert.equal(parsed[0].description, 'A Super 2000 Vale De S');
     assert.equal(parsed[0].amount, 0.3);
-    assert.equal(parsed[1].date, '2026-11-06');
+    assert.equal(parsed[1].date, '2026-11-04');
     assert.equal(parsed[1].amount, 0.3);
     assert.notEqual(parsed[0].hash, parsed[1].hash);
 
@@ -258,8 +261,8 @@ describe('PDF line parser (Novo Banco PT patterns)', () => {
     assert.equal(parsed[2].amount, 24.51);
     assert.equal(parsed[2].category, 'Alimentação');
 
-    // 4th: Pingo Doce Edf Europ (2-line join + Alimentação)
-    assert.equal(parsed[3].date, '2026-11-12');
+    // 4th: Pingo Doce Edf Europ (Data Valor 10.11.26 + 2-line join + Alimentação)
+    assert.equal(parsed[3].date, '2026-11-10');
     assert.equal(parsed[3].description, 'Pingo Doce Edf Europ');
     assert.equal(parsed[3].amount, 32.95);
     assert.equal(parsed[3].category, 'Alimentação');
@@ -270,10 +273,15 @@ describe('PDF line parser (Novo Banco PT patterns)', () => {
     assert.equal(parsed[4].amount, 61.38);
     assert.equal(parsed[4].category, 'Casa');
 
-    // Re-importing the exact same PDF marks all 5 (including both 0,30 rows) as duplicates!
+    // 6th: Tranquilidade Seguros (posted 01.12.26, Data Valor 29.11.26 -> belongs to November!)
+    assert.equal(parsed[5].date, '2026-11-29');
+    assert.equal(parsed[5].description, 'Tranquilidade Seguros');
+    assert.equal(parsed[5].amount, 100.66);
+
+    // Re-importing the exact same PDF marks all 6 (including both 0,30 rows) as duplicates!
     const existing = new Set(parsed.map((p) => p.hash));
     const reimport = engine.parsePDFStructuredPages([page1, page2], engine.DEFAULT_PT_RULES, existing);
-    assert.equal(reimport.filter((p) => p.isDuplicate).length, 5);
+    assert.equal(reimport.filter((p) => p.isDuplicate).length, 6);
     assert.equal(reimport.filter((p) => p.selected).length, 0);
   });
 });

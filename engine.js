@@ -387,16 +387,17 @@
 
   const PDF_DATE_START_RE = /^(\d{2}[./-]\d{2}[./-]\d{2,4})(?:\s+(\d{2}[./-]\d{2}[./-]\d{2,4}))?\s+(.+)$/;
   const PDF_AMOUNT_TOKEN_RE = /(?:-?\d{1,3}(?:\.\d{3})*,\d{2}-?|-?\d+,\d{2}-?)/g;
-  const PDF_IGNORE_LINE_RE = /(saldo\s+(anterior|final|contabilistico|disponivel|autorizado)|limite\s+de\s+credito|transporte|total\s+(debitos|creditos|em\s+euros)?\b|^total\b|iban|pagina\s+\d|extrato\s+integrado|o\s+novo\s+banco|groupe\s+bpce|sede\s+campus|capital\s+social|numero\s+unico|swift\s+address|data\s+mov|data\s+valor|movimentos\s+de\s+conta|posicao\s+financeira|detalhe\s+do\s+patrimonio|depositos\s+a\s+ordem|depositos\s+poupanca|seguros|informacoes\s+importantes|perfil\s+de\s+investidor|conta\s+\d+%|processado\s+por\s+computador|extn)/i;
+  const PDF_BALANCE_LINE_RE = /(saldo\s+(anterior|final|contabilistico|disponivel|autorizado)|limite\s+de\s+credito|a\s+transportar|transporte\s+de\s+saldo)/i;
+  const PDF_IGNORE_LINE_RE = /(saldo\s+(anterior|final|contabilistico|disponivel|autorizado)|limite\s+de\s+credito|a\s+transportar|total\s+(debitos|creditos|em\s+euros)?\b|^total\b|iban|pagina\s+\d|extrato\s+integrado|o\s+novo\s+banco|groupe\s+bpce|sede\s+campus|capital\s+social|numero\s+unico|swift\s+address|data\s+mov|data\s+valor|movimentos\s+de\s+conta|posicao\s+financeira|detalhe\s+do\s+patrimonio|depositos\s+a\s+ordem|depositos\s+poupanca|^seguros$|informacoes\s+importantes|perfil\s+de\s+investidor|conta\s+\d+%|processado\s+por\s+computador|extn)/i;
   const PDF_CREDIT_HINT_RE = /(estorno|trf\s+cred|credito|vencimento|ordenado|juros|reembolso|devolucao|transf\s+receb|transferencia\s+imediata\s+cartao\s+visa)/;
 
   /**
    * Parses structured PDF.js pages (each page is an array of { x, y, str } items).
    * Calibrated for Novo Banco Portugal "Extrato Integrado" PDFs:
-   * - DD.MM.YY / DD/MM/YYYY / DD-MM-YYYY dates (including Data + Data Valor)
-   * - Exact X-coordinate detection of Débito vs Crédito vs Saldo columns
+   * - DD.MM.YY / DD/MM/YYYY / DD-MM-YYYY dates (uses Data Valor when 2 dates exist)
+   * - Saldo-delta + X-coordinate detection of Débito vs Crédito vs Saldo columns
    * - Multi-line (2-line) Descritivo joining
-   * - Automatic skipping of Posição Financeira, Total, Saldo, Seguros, and page footers
+   * - Automatic skipping of Posição Financeira, Total, Saldo, Seguros section, and page footers
    */
   function parsePDFStructuredPages(pages, rules, existingHashesSet) {
     const existingHashes = existingHashesSet || new Set();
@@ -415,7 +416,6 @@
       for (const item of pageItems) {
         const str = String(item.str || '').trim();
         if (!str) continue;
-        // Skip rotated vertical margin text if width/height hints or known margin strings
         if (/^(processado por computador|dn-digital|extn\d+)/i.test(str)) continue;
 
         let row = rowsByY.find((r) => Math.abs(r.y - item.y) < 3.2);
@@ -494,16 +494,17 @@
           continue;
         }
 
-        // Ignore totals, footers, headers, and summary lines
-        if (PDF_IGNORE_LINE_RE.test(normLine)) {
-          currentEntry = null;
-          continue;
-        }
-
-        // Check if this row starts a new transaction (leading date)
+        // Check if this row starts a new transaction (leading date) BEFORE section keyword ignores,
+        // so real movements containing words like "Seguros", "Transportes", or "TotalEnergies" are never dropped!
         const dateMatch = lineText.match(PDF_DATE_START_RE);
         if (dateMatch) {
-          const dateISO = parseDateFlexible(dateMatch[1]);
+          if (PDF_BALANCE_LINE_RE.test(normLine)) {
+            currentEntry = null;
+            continue;
+          }
+
+          // Prefer Data Valor (2nd date, actual purchase date) when present; fallback to 1st date
+          const dateISO = parseDateFlexible(dateMatch[2] || dateMatch[1]) || parseDateFlexible(dateMatch[1]);
           if (!dateISO) {
             currentEntry = null;
             continue;
@@ -517,7 +518,6 @@
             for (const tok of matches) {
               const val = parseEuroNumber(tok[0]);
               if (!isNaN(val)) {
-                // Approximate X offset if token appears after prefix text inside the same run
                 const approxX = it.x + tok.index * 4.5;
                 moneyItems.push({ x: approxX, rawX: it.x, str: tok[0], val });
               }
@@ -538,7 +538,6 @@
             const candidate = moneyItems[moneyItems.length - 2];
 
             // 1) Primary mathematical oracle: compare previous Saldo vs current Saldo
-            //    Debit lowers saldo (prev - curr === +amount); Credit raises saldo (prev - curr === -amount).
             let decidedBySaldo = false;
             if (prevSaldo !== null && currSaldo !== null) {
               const diffCents = Math.round((prevSaldo - currSaldo) * 100);
@@ -587,7 +586,6 @@
           }
 
           // Extract full description from dateMatch[3] up to the transaction amount token
-          // (never slice by centered "Descritivo" header X, which would chop the left half of descriptions!)
           const rest = dateMatch[3];
           const restMoney = [...rest.matchAll(PDF_AMOUNT_TOKEN_RE)];
           let rawDesc = rest.trim();
@@ -609,6 +607,9 @@
           };
           lastEntryY = row.y;
           rawEntries.push(currentEntry);
+        } else if (PDF_IGNORE_LINE_RE.test(normLine)) {
+          currentEntry = null;
+          continue;
         } else if (currentEntry && lastEntryY !== null && Math.abs(lastEntryY - row.y) < 22) {
           // 2nd line of a multi-line Novo Banco Descritivo (no date, no money amounts)
           const hasMoney = PDF_AMOUNT_TOKEN_RE.test(lineText);
@@ -649,13 +650,12 @@
         continue;
       }
 
-      if (PDF_IGNORE_LINE_RE.test(normLine)) {
-        currentEntry = null;
-        continue;
-      }
-
       const m = line.match(PDF_DATE_START_RE);
       if (!m) {
+        if (PDF_IGNORE_LINE_RE.test(normLine)) {
+          currentEntry = null;
+          continue;
+        }
         // Possible 2nd-line description continuation
         const hasMoney = PDF_AMOUNT_TOKEN_RE.test(line);
         PDF_AMOUNT_TOKEN_RE.lastIndex = 0;
@@ -667,7 +667,12 @@
         continue;
       }
 
-      const dateISO = parseDateFlexible(m[1]);
+      if (PDF_BALANCE_LINE_RE.test(normLine)) {
+        currentEntry = null;
+        continue;
+      }
+
+      const dateISO = parseDateFlexible(m[2] || m[1]) || parseDateFlexible(m[1]);
       if (!dateISO) {
         currentEntry = null;
         continue;

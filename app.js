@@ -388,9 +388,10 @@
     list.innerHTML = candidates
       .map((c, idx) => {
         const catObj = CATEGORY_MAP[c.category] || CATEGORY_MAP.Outros;
+        const badgeLabel = c.category === PENDING_CATEGORY ? 'Pendente' : catObj.label;
         const badge = c.isDuplicate
           ? `<span class="tx-cat-tag">Duplicado</span>`
-          : `<span class="tx-cat-tag ${c.category === PENDING_CATEGORY ? 'pending' : ''}">${catObj.icon} ${escapeHTML(catObj.label)}</span>`;
+          : `<span class="tx-cat-tag ${c.category === PENDING_CATEGORY ? 'pending' : ''}">${catObj.icon} ${escapeHTML(badgeLabel)}</span>`;
 
         return `
           <label class="preview-row ${c.isDuplicate ? 'is-dup' : ''}">
