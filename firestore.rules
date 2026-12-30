@@ -1,0 +1,97 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// 1. Collection /users/{userId} (ID: Firebase Auth UID)
+//    - uid: string (required, immutable, == userId, size 1..128)
+//    - monthlyGoal: number (required, > 0 && <= 1000000)
+//    - account: map (required, only keys ['creditLimit', 'accountingBalance', 'pendingHolds'], numeric bounds)
+//    - rules: list (required, size <= 300)
+//    - updatedAt: string (required, size 1..40)
+// 2. Subcollection /users/{userId}/transactions/{txId}
+//    - ownerId: string (required, immutable, == userId, size 1..128)
+//    - type: string (required, 'debit' or 'credit')
+//    - date: string (required, YYYY-MM-DD)
+//    - description: string (required, size 1..200)
+//    - rawDescription: string (optional, size <= 300)
+//    - amount: number (required, > 0 && <= 10000000)
+//    - category: string (required, size 1..40)
+//    - hash: string (required, size 1..64)
+//    - isSample: bool (optional)
+//    - updatedAt: string (required, size 1..40)
+//
+// Access Matrix:
+// - /users/{userId}:
+//     get, list, delete: owner only (request.auth.uid == userId)
+//     create: owner only, uid == userId, valid UserAccountState
+//     update: owner only, uid immutable, valid UserAccountState
+// - /users/{userId}/transactions/{txId}:
+//     get, list, delete: owner only (request.auth.uid == userId)
+//     create: owner only, ownerId == userId, valid Transaction
+//     update: owner only, ownerId immutable, valid Transaction
+// - All other paths: denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidAccountMap(acc) {
+      return acc is map
+        && acc.keys().hasAll(['creditLimit', 'accountingBalance', 'pendingHolds'])
+        && acc.keys().hasOnly(['creditLimit', 'accountingBalance', 'pendingHolds'])
+        && acc.creditLimit is number && acc.creditLimit >= 0 && acc.creditLimit <= 10000000
+        && acc.accountingBalance is number && acc.accountingBalance >= -10000000 && acc.accountingBalance <= 10000000
+        && acc.pendingHolds is number && acc.pendingHolds >= 0 && acc.pendingHolds <= 10000000;
+    }
+
+    function isValidUserDoc(data, userId) {
+      return data.keys().hasAll(['uid', 'monthlyGoal', 'account', 'rules', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'monthlyGoal', 'account', 'rules', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.monthlyGoal is number && data.monthlyGoal > 0 && data.monthlyGoal <= 1000000
+        && isValidAccountMap(data.account)
+        && data.rules is list && data.rules.size() <= 300
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.keys().hasAll(['ownerId', 'type', 'date', 'description', 'amount', 'category', 'hash', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'type', 'date', 'description', 'rawDescription', 'amount', 'category', 'hash', 'isSample', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.type is string && (data.type == 'debit' || data.type == 'credit')
+        && data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 200
+        && (!('rawDescription' in data) || (data.rawDescription is string && data.rawDescription.size() <= 300))
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+        && data.hash is string && data.hash.size() >= 1 && data.hash.size() <= 64
+        && (!('isSample' in data) || data.isSample is bool)
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 40;
+    }
+
+    match /users/{userId} {
+      allow get, list, delete: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserDoc(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && areImmutableFieldsUnchanged(['uid'])
+        && isValidUserDoc(request.resource.data, userId);
+
+      match /transactions/{txId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidTransaction(request.resource.data, userId);
+        allow update: if isOwner(userId)
+          && areImmutableFieldsUnchanged(['ownerId'])
+          && isValidTransaction(request.resource.data, userId);
+      }
+    }
+  }
+}

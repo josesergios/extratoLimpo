@@ -186,7 +186,7 @@
     }
   }
 
-  function saveState() {
+  function saveState(skipCloud = false) {
     try {
       localStorage.setItem(STORAGE_KEYS.TX, JSON.stringify(state.transactions));
       localStorage.setItem(STORAGE_KEYS.RULES, JSON.stringify(state.rules));
@@ -195,6 +195,9 @@
     } catch (err) {
       console.error('Erro ao guardar localStorage:', err);
       showToast('Espaço local cheio. Faça backup JSON nos Ajustes.', 'error');
+    }
+    if (!skipCloud && window.ExtratoCloud && window.ExtratoCloud.isSignedIn()) {
+      window.ExtratoCloud.pushState(state);
     }
   }
 
@@ -1420,6 +1423,144 @@
         $$('.modal-overlay:not(.hidden)').forEach((m) => m.classList.add('hidden'));
       }
     });
+
+    // Cloud Sync controls
+    $('#btn-header-cloud')?.addEventListener('click', () => {
+      switchTab('ajustes');
+      $('#cloud-sync-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    $('#btn-cloud-signin')?.addEventListener('click', async () => {
+      const btn = $('#btn-cloud-signin');
+      if (!window.ExtratoCloud) {
+        showToast('Módulo de nuvem indisponível offline.', 'error');
+        return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        await window.ExtratoCloud.signIn();
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    $('#btn-cloud-signout')?.addEventListener('click', async () => {
+      if (!confirm('Terminar sessão Google neste dispositivo? Os seus dados continuam guardados na nuvem.')) return;
+      await window.ExtratoCloud?.signOut();
+    });
+  }
+
+  // ==================== CLOUD SYNC BRIDGE (FIREBASE) ====================
+  function renderCloudStatus(status) {
+    const headerBtn = $('#btn-header-cloud');
+    const headerLabel = $('#header-cloud-label');
+    const badge = $('#cloud-badge');
+    const sub = $('#cloud-status-sub');
+    const signedOutBox = $('#cloud-signed-out');
+    const signedInBox = $('#cloud-signed-in');
+    const userNameEl = $('#cloud-user-name');
+    const userEmailEl = $('#cloud-user-email');
+    const avatarEl = $('#cloud-user-avatar');
+
+    if (!headerBtn || !badge) return;
+
+    const mode = status?.mode || 'local';
+    const user = status?.user || null;
+
+    headerBtn.classList.remove('is-synced', 'is-syncing', 'is-error');
+    badge.classList.remove('is-synced', 'is-syncing', 'is-error');
+
+    if (mode === 'synced') {
+      headerBtn.classList.add('is-synced');
+      badge.classList.add('is-synced');
+      headerLabel.textContent = 'Nuvem';
+      badge.textContent = 'Sincronizado';
+    } else if (mode === 'syncing' || mode === 'connecting') {
+      headerBtn.classList.add('is-syncing');
+      badge.classList.add('is-syncing');
+      headerLabel.textContent = 'A sincronizar';
+      badge.textContent = 'A sincronizar...';
+    } else if (mode === 'error') {
+      headerBtn.classList.add('is-error');
+      badge.classList.add('is-error');
+      headerLabel.textContent = 'Erro nuvem';
+      badge.textContent = 'Erro';
+    } else {
+      headerLabel.textContent = 'Local';
+      badge.textContent = 'Local';
+    }
+
+    if (sub) {
+      sub.textContent = status?.message || 'Apenas neste dispositivo · Grátis';
+    }
+
+    if (user && signedInBox && signedOutBox) {
+      signedOutBox.classList.add('hidden');
+      signedInBox.classList.remove('hidden');
+      if (userNameEl) userNameEl.textContent = user.displayName || 'Conta Google';
+      if (userEmailEl) userEmailEl.textContent = user.email || '';
+      if (avatarEl) {
+        if (user.photoURL) {
+          avatarEl.innerHTML = `<img src="${escapeHTML(user.photoURL)}" alt="" referrerpolicy="no-referrer" />`;
+        } else {
+          const initial = (user.displayName || user.email || 'G').trim().charAt(0).toUpperCase();
+          avatarEl.textContent = initial;
+        }
+      }
+    } else if (signedInBox && signedOutBox) {
+      signedInBox.classList.add('hidden');
+      signedOutBox.classList.remove('hidden');
+    }
+  }
+
+  function applyRemoteCloudState({ userDoc, transactions }) {
+    if (userDoc) {
+      if (typeof userDoc.monthlyGoal === 'number' && userDoc.monthlyGoal > 0) {
+        state.monthlyGoal = userDoc.monthlyGoal;
+      }
+      if (userDoc.account && typeof userDoc.account === 'object') {
+        state.account = {
+          creditLimit: Math.max(0, Number(userDoc.account.creditLimit) || 0),
+          accountingBalance: Number(userDoc.account.accountingBalance) || 0,
+          pendingHolds: Math.max(0, Number(userDoc.account.pendingHolds) || 0)
+        };
+      }
+      if (Array.isArray(userDoc.rules) && userDoc.rules.length > 0) {
+        state.rules = userDoc.rules.map((r) => ({
+          keyword: String(r.keyword || ''),
+          category: String(r.category || 'Outros')
+        }));
+      }
+    }
+
+    if (Array.isArray(transactions)) {
+      state.transactions = transactions.map((tx) => ({
+        id: tx.id,
+        type: tx.type === 'credit' ? 'credit' : 'debit',
+        date: tx.date,
+        description: tx.description,
+        rawDescription: tx.rawDescription || tx.description,
+        amount: Number(tx.amount) || 0,
+        category: tx.category || PENDING_CATEGORY,
+        hash: tx.hash || tx.id,
+        isSample: Boolean(tx.isSample)
+      }));
+    }
+
+    saveState(true);
+    renderAll();
+  }
+
+  let cloudRegistered = false;
+  function initCloudSync() {
+    if (cloudRegistered || !window.ExtratoCloud) return;
+    cloudRegistered = true;
+    window.ExtratoCloud.registerHooks({
+      getState: () => state,
+      applyRemoteState: applyRemoteCloudState,
+      onStatusChange: renderCloudStatus,
+      notify: (msg, type, duration) => showToast(msg, type, duration)
+    });
   }
 
   // ==================== SERVICE WORKER REGISTRATION ====================
@@ -1439,6 +1580,8 @@
     loadState();
     bindEvents();
     renderAll();
+    initCloudSync();
+    window.addEventListener('extratolimpo-cloud-ready', initCloudSync);
     registerServiceWorker();
   });
 })();

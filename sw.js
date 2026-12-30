@@ -1,4 +1,4 @@
-const CACHE_NAME = 'extratolimpo-v11';
+const CACHE_NAME = 'extratolimpo-v12';
 
 const CORE_ASSETS = [
   './',
@@ -6,10 +6,21 @@ const CORE_ASSETS = [
   './styles.css',
   './engine.js',
   './app.js',
+  './firebase-sync.js',
+  './firebase-applet-config.json',
   './manifest.json',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png'
+];
+
+const NETWORK_ONLY_HOSTS = [
+  'firestore.googleapis.com',
+  'identitytoolkit.googleapis.com',
+  'securetoken.googleapis.com',
+  'apis.google.com',
+  'accounts.google.com',
+  'firebaseapp.com'
 ];
 
 self.addEventListener('install', (event) => {
@@ -32,13 +43,16 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Cache-first strategy with background cache population for CDN assets
+// Cache-first strategy for static assets; network-only for Firebase Auth/Firestore APIs
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+  if (NETWORK_ONLY_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith('.' + h))) {
+    return;
+  }
 
   event.respondWith(
     caches.match(request).then((cachedResponse) => {
