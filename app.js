@@ -202,15 +202,33 @@
     const container = $('#toast-container');
     const toast = document.createElement('div');
     toast.className = `toast ${type}`;
-    toast.innerHTML = `<span class="toast-dot"></span><span>${escapeHTML(message)}</span>`;
+    toast.setAttribute('role', 'status');
+    toast.innerHTML = `
+      <span class="toast-dot"></span>
+      <span class="toast-msg">${escapeHTML(message)}</span>
+      <button type="button" class="toast-close" aria-label="Fechar notificação" title="Fechar">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    `;
     container.appendChild(toast);
 
-    setTimeout(() => {
+    let dismissed = false;
+    const dismiss = () => {
+      if (dismissed) return;
+      dismissed = true;
+      clearTimeout(timer);
       toast.style.opacity = '0';
       toast.style.transform = 'translateY(-6px)';
-      toast.style.transition = 'opacity 0.2s ease, transform 0.2s ease';
-      setTimeout(() => toast.remove(), 220);
-    }, duration);
+      toast.style.transition = 'opacity 0.18s ease, transform 0.18s ease';
+      setTimeout(() => toast.remove(), 200);
+    };
+
+    const timer = setTimeout(dismiss, duration);
+    toast.querySelector('.toast-close').addEventListener('click', (e) => {
+      e.stopPropagation();
+      dismiss();
+    });
+    toast.addEventListener('click', dismiss);
   }
 
   // ==================== FILE IMPORT ENGINE (CSV / XLSX / PDF) ====================
@@ -1068,7 +1086,7 @@
     $('#acc-holds-input').value = Number(state.account.pendingHolds).toFixed(2);
     updateAccountModalPreview();
     openModal('modal-account');
-    setTimeout(() => $('#acc-limit-input').focus(), 60);
+    $('#acc-limit-input').focus();
   }
 
   function switchTab(tabName) {
@@ -1361,12 +1379,14 @@
     });
 
     $('#btn-clear-all').addEventListener('click', () => {
-      if (!confirm('Tem a certeza que deseja apagar todos os lançamentos? As suas regras serão mantidas.')) return;
+      if (!confirm('Tem a certeza que deseja apagar todos os lançamentos e zerar os saldos da conta? As suas regras e limite serão mantidos.')) return;
       state.transactions = [];
       state.categoryFilter = null;
+      state.account.accountingBalance = 0;
+      state.account.pendingHolds = 0;
       saveState();
       renderAll();
-      showToast('Todos os lançamentos foram apagados.', 'info');
+      showToast('Lançamentos e saldos da conta foram limpos.', 'info');
     });
 
     $$('[data-close-modal]').forEach((btn) => {

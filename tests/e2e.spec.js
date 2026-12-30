@@ -128,5 +128,11 @@ test.describe('ExtratoLimpo PWA — End-to-End', () => {
 
     await expect(page.locator('#month-income')).toHaveText('+500,00\u00A0€');
     await expect(page.locator('#month-total')).toHaveText('175,75\u00A0€');
+
+    // Dismiss toast immediately via close button
+    const closeToastBtn = page.locator('#toast-container .toast-close').first();
+    await expect(closeToastBtn).toBeVisible();
+    await closeToastBtn.click();
+    await expect(page.locator('#toast-container .toast')).toHaveCount(0);
   });
 });
