@@ -286,17 +286,80 @@ describe('PDF line parser (Novo Banco PT patterns)', () => {
   });
 });
 
+describe('Account Position (Novo Banco formula)', () => {
+  it('calculates owedToBank, availableBalance, and authorizedBalance matching Novo Banco to the cent', () => {
+    const pos = engine.computeAccountPosition({
+      creditLimit: 1900,
+      accountingBalance: -1265.97,
+      pendingHolds: 99.19
+    });
+    assert.equal(pos.availableBalance, -1365.16);
+    assert.equal(pos.owedToBank, 1365.16);
+    assert.equal(pos.authorizedBalance, 534.84);
+    assert.equal(pos.limitUsedPct, 72);
+  });
+
+  it('handles positive account balances with zero debt owed', () => {
+    const pos = engine.computeAccountPosition({
+      creditLimit: 2500,
+      accountingBalance: 450,
+      pendingHolds: 50
+    });
+    assert.equal(pos.availableBalance, 400);
+    assert.equal(pos.owedToBank, 0);
+    assert.equal(pos.authorizedBalance, 2900);
+    assert.equal(pos.limitUsedPct, 0);
+  });
+});
+
+describe('Detailed PDF parser (debits + credits + balances + TOTAL reconciliation)', () => {
+  it('extracts both debits and credits and captures official Novo Banco balances and TOTALs', () => {
+    const row = (y, cols) => cols.map(([x, str]) => ({ x, y, str }));
+    const page = [
+      ...row(780, [[30, 'MOVIMENTOS DE CONTA']]),
+      ...row(735, [[30, 'Data'], [75, 'Data Valor'], [220, 'Descritivo'], [365, 'Débito'], [445, 'Crédito'], [520, 'Saldo (Euros)']]),
+      ...row(715, [[30, '05.11.26'], [120, 'SALDO ANTERIOR'], [520, '-988,58']]),
+      ...row(695, [[30, '12.11.26'], [75, '12.11.26'], [120, 'Trf Cred Sepa+ De Centro Formacao'], [455, '264,15'], [520, '-724,43']]),
+      ...row(675, [[30, '12.11.26'], [75, '10.11.26'], [120, 'Compra Mb Cartão ****171* Pingo Doce'], [375, '32,95'], [520, '-757,38']]),
+      ...row(640, [[300, 'TOTAL'], [375, '32,95'], [455, '264,15']]),
+      ...row(620, [[30, '05.12.26'], [120, 'SALDO CONTABILÍSTICO'], [520, '-1.831,12']]),
+      ...row(605, [[120, 'SALDO DISPONÍVEL'], [520, '-1.885,02']]),
+      ...row(590, [[120, 'SALDO AUTORIZADO'], [520, '14,98']]),
+      ...row(575, [[120, 'LIMITE DE CRÉDITO'], [520, '1.900,00']])
+    ];
+
+    const { candidates, statementMeta } = engine.parsePDFStatementDetailed([page], engine.DEFAULT_PT_RULES, new Set());
+    assert.equal(candidates.length, 2);
+    assert.equal(candidates[0].type, 'credit');
+    assert.equal(candidates[0].category, engine.INCOME_CATEGORY);
+    assert.equal(candidates[0].amount, 264.15);
+
+    assert.equal(candidates[1].type, 'debit');
+    assert.equal(candidates[1].category, 'Alimentação');
+    assert.equal(candidates[1].amount, 32.95);
+
+    assert.equal(statementMeta.pdfTotalDebits, 32.95);
+    assert.equal(statementMeta.pdfTotalCredits, 264.15);
+    assert.equal(statementMeta.extractedDebits, 32.95);
+    assert.equal(statementMeta.extractedCredits, 264.15);
+    assert.equal(statementMeta.accountingBalance, -1831.12);
+    assert.equal(statementMeta.availableBalance, -1885.02);
+    assert.equal(statementMeta.pendingHolds, 53.9);
+    assert.equal(statementMeta.creditLimit, 1900);
+  });
+});
+
 describe('CSV export builder (Excel PT)', () => {
-  it('outputs UTF-8 BOM, semicolon delimiter, Portuguese decimals, and escaped quotes', () => {
+  it('outputs UTF-8 BOM, semicolon delimiter, Portuguese decimals, signed credits, and escaped quotes', () => {
     const csv = engine.buildCSVContent([
-      { date: '2026-12-28', description: 'Café "Central"', category: 'Alimentação', amount: 4.5 },
-      { date: '2026-12-29', description: 'Galp', category: 'Transporte', amount: 50 }
+      { type: 'debit', date: '2026-12-28', description: 'Café "Central"', category: 'Alimentação', amount: 4.5 },
+      { type: 'credit', date: '2026-12-29', description: 'Salário', category: 'Entradas', amount: 1200 }
     ]);
 
     assert.ok(csv.startsWith('\uFEFFData;Descrição;Categoria;Valor (EUR)\r\n'));
     const lines = csv.replace('\uFEFF', '').split('\r\n');
     assert.equal(lines.length, 3);
-    assert.equal(lines[1], '29/12/2026;"Galp";Transporte;-50,00');
+    assert.equal(lines[1], '29/12/2026;"Salário";Entradas;1200,00');
     assert.equal(lines[2], '28/12/2026;"Café ""Central""";Alimentação;-4,50');
   });
 });

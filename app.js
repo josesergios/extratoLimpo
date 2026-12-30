@@ -9,8 +9,10 @@
   const {
     CATEGORIES,
     PENDING_CATEGORY,
+    INCOME_CATEGORY,
     CATEGORY_MAP,
     DEFAULT_PT_RULES,
+    computeAccountPosition,
     normalizeText,
     suggestRuleKeyword,
     generateTxHash,
@@ -18,7 +20,7 @@
     matchRule,
     detectSpreadsheetMapping,
     extractSpreadsheetCandidates,
-    parsePDFStructuredPages,
+    parsePDFStatementDetailed,
     buildCSVContent
   } = window.ExtratoEngine;
 
@@ -27,6 +29,7 @@
     TX: 'extratolimpo_transactions_v1',
     RULES: 'extratolimpo_rules_v1',
     GOAL: 'extratolimpo_monthly_goal_v1',
+    ACCOUNT: 'extratolimpo_account_v1',
     INIT: 'extratolimpo_initialized_v1'
   };
 
@@ -41,6 +44,11 @@
     transactions: [],
     rules: [],
     monthlyGoal: 800,
+    account: {
+      creditLimit: 1900,
+      accountingBalance: 0,
+      pendingHolds: 0
+    },
     activeTab: 'resumo',
     selectedYear: now.getFullYear(),
     selectedMonth: now.getMonth(), // 0-indexed
@@ -52,7 +60,8 @@
       rawRows: [],
       headers: [],
       headerRowIndex: 0,
-      candidates: []
+      candidates: [],
+      statementMeta: null
     }
   };
 
@@ -72,6 +81,13 @@
       minimumFractionDigits: 2,
       maximumFractionDigits: 2
     }).format(val);
+  }
+
+  function formatSignedEuro(amount, showPlus = false) {
+    const n = Number(amount) || 0;
+    if (n < 0) return `-${formatEuro(Math.abs(n))}`;
+    if (n > 0 && showPlus) return `+${formatEuro(n)}`;
+    return formatEuro(n);
   }
 
   function todayISO() {
@@ -124,6 +140,7 @@
 
     return samples.map((item) => ({
       id: generateId(),
+      type: 'debit',
       date: item.date,
       description: item.description,
       rawDescription: item.description,
@@ -140,9 +157,18 @@
       const savedRules = localStorage.getItem(STORAGE_KEYS.RULES);
       const savedTx = localStorage.getItem(STORAGE_KEYS.TX);
       const savedGoal = localStorage.getItem(STORAGE_KEYS.GOAL);
+      const savedAcc = localStorage.getItem(STORAGE_KEYS.ACCOUNT);
 
       state.rules = savedRules ? JSON.parse(savedRules) : DEFAULT_PT_RULES.map((r) => ({ ...r }));
       state.monthlyGoal = savedGoal ? Math.max(1, Number(savedGoal) || 800) : 800;
+      if (savedAcc) {
+        const parsedAcc = JSON.parse(savedAcc);
+        state.account = {
+          creditLimit: Math.max(0, Number(parsedAcc.creditLimit) || 0),
+          accountingBalance: Number(parsedAcc.accountingBalance) || 0,
+          pendingHolds: Math.max(0, Number(parsedAcc.pendingHolds) || 0)
+        };
+      }
 
       if (!initialized) {
         state.transactions = buildSampleTransactions();
@@ -164,6 +190,7 @@
       localStorage.setItem(STORAGE_KEYS.TX, JSON.stringify(state.transactions));
       localStorage.setItem(STORAGE_KEYS.RULES, JSON.stringify(state.rules));
       localStorage.setItem(STORAGE_KEYS.GOAL, String(state.monthlyGoal));
+      localStorage.setItem(STORAGE_KEYS.ACCOUNT, JSON.stringify(state.account));
     } catch (err) {
       console.error('Erro ao guardar localStorage:', err);
       showToast('Espaço local cheio. Faça backup JSON nos Ajustes.', 'error');
@@ -240,7 +267,8 @@
       rawRows: detected.dataRows,
       headers: detected.headers,
       headerRowIndex: detected.headerIdx,
-      candidates: []
+      candidates: [],
+      statementMeta: null
     };
 
     openImportModal(true, {
@@ -293,7 +321,7 @@
     }
 
     const existingHashes = new Set(state.transactions.map((t) => t.hash));
-    const candidates = parsePDFStructuredPages(pages, state.rules, existingHashes);
+    const { candidates, statementMeta } = parsePDFStatementDetailed(pages, state.rules, existingHashes);
 
     state.importSession = {
       fileName: file.name,
@@ -301,11 +329,12 @@
       rawRows: [],
       headers: [],
       headerRowIndex: 0,
-      candidates
+      candidates,
+      statementMeta
     };
 
     if (candidates.length === 0) {
-      showToast('Nenhum débito encontrado no PDF. Experimente exportar o extrato em CSV/XLSX.', 'info', 4800);
+      showToast('Nenhum movimento encontrado no PDF. Experimente exportar em CSV/XLSX.', 'info', 4800);
       return;
     }
 
@@ -344,21 +373,29 @@
   function renderImportPreview() {
     const list = $('#import-preview-list');
     const candidates = state.importSession.candidates;
+    const meta = state.importSession.statementMeta;
 
     const selectedNew = candidates.filter((c) => c.selected && !c.isDuplicate);
     const dupCount = candidates.filter((c) => c.isDuplicate).length;
-    const pendingCount = selectedNew.filter((c) => c.category === PENDING_CATEGORY).length;
+    const pendingCount = selectedNew.filter(
+      (c) => c.type !== 'credit' && c.category === PENDING_CATEGORY
+    ).length;
 
     $('#import-new-count').textContent = `${selectedNew.length} novos`;
     $('#import-dup-count').textContent = `${dupCount} duplicados`;
     $('#import-pending-count').textContent = `${pendingCount} p/ triagem`;
     $('#btn-confirm-import').disabled = selectedNew.length === 0;
 
+    // Totals & per-month breakdown
     const totalsBar = $('#import-totals-bar');
     if (selectedNew.length > 0) {
-      const grandTotal = selectedNew.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+      const selectedDebits = selectedNew.filter((c) => c.type !== 'credit');
+      const selectedCredits = selectedNew.filter((c) => c.type === 'credit');
+      const totalDebits = selectedDebits.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+      const totalCredits = selectedCredits.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+
       const byMonth = new Map();
-      for (const c of selectedNew) {
+      for (const c of selectedDebits) {
         const key = (c.date || '').slice(0, 7);
         byMonth.set(key, (byMonth.get(key) || 0) + (Number(c.amount) || 0));
       }
@@ -370,8 +407,14 @@
           return `<span>${shortMonth} ${y}: <strong>${formatEuro(sum)}</strong></span>`;
         });
 
+      const creditsSnippet =
+        totalCredits > 0
+          ? `<span>Entradas: <strong style="color:var(--accent)">+${formatEuro(totalCredits)}</strong></span>`
+          : '';
+
       totalsBar.innerHTML = `
-        <span>Total a importar: <strong>${formatEuro(grandTotal)}</strong></span>
+        <span>Gastos: <strong>${formatEuro(totalDebits)}</strong></span>
+        ${creditsSnippet}
         ${monthParts.length > 1 ? `<div class="import-month-pills">${monthParts.join(' · ')}</div>` : ''}
       `;
       totalsBar.classList.remove('hidden');
@@ -380,18 +423,54 @@
       totalsBar.innerHTML = '';
     }
 
+    // PDF Official TOTAL Reconciliation Banner
+    const reconBar = $('#import-recon-bar');
+    if (meta && meta.pdfTotalDebits !== null) {
+      const diffDebits = Math.round((meta.pdfTotalDebits - meta.extractedDebits) * 100) / 100;
+      const diffCredits =
+        meta.pdfTotalCredits !== null
+          ? Math.round((meta.pdfTotalCredits - meta.extractedCredits) * 100) / 100
+          : 0;
+      const exact = Math.abs(diffDebits) <= 0.02 && Math.abs(diffCredits) <= 0.02;
+      reconBar.className = `import-recon-bar tabular-nums ${exact ? 'ok' : 'warn'}`;
+      reconBar.textContent = exact
+        ? `✓ Conferência PDF 100% exata (TOTAL Débitos: ${formatEuro(meta.pdfTotalDebits)})`
+        : `⚠ Diferença de ${formatEuro(Math.abs(diffDebits))} face ao TOTAL Débitos do PDF (${formatEuro(meta.pdfTotalDebits)})`;
+      reconBar.classList.remove('hidden');
+    } else {
+      reconBar.classList.add('hidden');
+    }
+
+    // Account Sync Checkbox (when PDF includes Saldo Contabilístico or Limite de Crédito)
+    const syncRow = $('#import-sync-row');
+    if (meta && (meta.accountingBalance !== null || meta.creditLimit !== null)) {
+      const parts = [];
+      if (meta.accountingBalance !== null) parts.push(`Contab.: ${formatSignedEuro(meta.accountingBalance)}`);
+      if (meta.creditLimit !== null) parts.push(`Limite: ${formatEuro(meta.creditLimit)}`);
+      $('#import-sync-label').textContent = `Atualizar Posição da Conta (${parts.join(' · ')})`;
+      syncRow.classList.remove('hidden');
+    } else {
+      syncRow.classList.add('hidden');
+    }
+
     if (candidates.length === 0) {
-      list.innerHTML = `<div class="empty-state" style="padding:20px"><p>Nenhuma transação de débito detetada com este mapeamento. Ajuste as colunas ou o tipo de valores acima.</p></div>`;
+      list.innerHTML = `<div class="empty-state" style="padding:20px"><p>Nenhuma transação detetada com este mapeamento. Ajuste as colunas ou o tipo de valores acima.</p></div>`;
       return;
     }
 
     list.innerHTML = candidates
       .map((c, idx) => {
+        const isCredit = c.type === 'credit';
         const catObj = CATEGORY_MAP[c.category] || CATEGORY_MAP.Outros;
         const badgeLabel = c.category === PENDING_CATEGORY ? 'Pendente' : catObj.label;
+        const badgeClass = isCredit
+          ? 'credit'
+          : c.category === PENDING_CATEGORY
+            ? 'pending'
+            : '';
         const badge = c.isDuplicate
           ? `<span class="tx-cat-tag">Duplicado</span>`
-          : `<span class="tx-cat-tag ${c.category === PENDING_CATEGORY ? 'pending' : ''}">${catObj.icon} ${escapeHTML(badgeLabel)}</span>`;
+          : `<span class="tx-cat-tag ${badgeClass}">${catObj.icon} ${escapeHTML(badgeLabel)}</span>`;
 
         return `
           <label class="preview-row ${c.isDuplicate ? 'is-dup' : ''}">
@@ -403,7 +482,7 @@
                 ${badge}
               </div>
             </div>
-            <div class="preview-val tabular-nums">-${formatEuro(c.amount)}</div>
+            <div class="preview-val ${isCredit ? 'credit' : ''} tabular-nums">${isCredit ? '+' : '-'}${formatEuro(c.amount)}</div>
           </label>
         `;
       })
@@ -412,6 +491,7 @@
 
   function confirmImport() {
     const candidates = state.importSession.candidates;
+    const meta = state.importSession.statementMeta;
     const toImport = candidates.filter((c) => c.selected && !c.isDuplicate);
     const dupCount = candidates.filter((c) => c.isDuplicate).length;
 
@@ -423,6 +503,7 @@
 
     const newRecords = toImport.map((c) => ({
       id: generateId(),
+      type: c.type === 'credit' ? 'credit' : 'debit',
       date: c.date,
       description: c.description,
       rawDescription: c.rawDescription,
@@ -433,6 +514,15 @@
     }));
 
     state.transactions.push(...newRecords);
+
+    // Sync Account Position from PDF if available & checked
+    const shouldSync = $('#import-sync-account')?.checked && !$('#import-sync-row').classList.contains('hidden');
+    if (shouldSync && meta) {
+      if (meta.creditLimit !== null) state.account.creditLimit = meta.creditLimit;
+      if (meta.accountingBalance !== null) state.account.accountingBalance = meta.accountingBalance;
+      if (meta.pendingHolds !== null) state.account.pendingHolds = meta.pendingHolds;
+    }
+
     saveState();
 
     const latestDate = toImport.map((c) => c.date).sort().pop();
@@ -461,17 +551,53 @@
       .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
   }
 
+  function renderAccountCard() {
+    const pos = computeAccountPosition(state.account);
+    const owedEl = $('#acc-owed-val');
+    owedEl.textContent = formatEuro(pos.owedToBank);
+    owedEl.classList.toggle('danger', pos.owedToBank > 0);
+    owedEl.classList.toggle('accent', pos.owedToBank === 0);
+
+    $('#acc-accounting-sub').textContent = `Contab.: ${formatSignedEuro(pos.accountingBalance)}`;
+
+    const authEl = $('#acc-authorized-val');
+    authEl.textContent = formatSignedEuro(pos.authorizedBalance);
+    authEl.classList.toggle('accent', pos.authorizedBalance >= 0);
+    authEl.classList.toggle('danger', pos.authorizedBalance < 0);
+
+    $('#acc-limit-sub').textContent = `Limite: ${formatEuro(pos.creditLimit)} · Cativo: ${formatEuro(pos.pendingHolds)}`;
+
+    const fill = $('#acc-limit-fill');
+    fill.style.width = `${pos.limitUsedPct}%`;
+    fill.classList.remove('warn', 'over');
+    if (pos.limitUsedPct >= 90) fill.classList.add('over');
+    else if (pos.limitUsedPct >= 70) fill.classList.add('warn');
+  }
+
   function renderResumo() {
     $('#btn-current-month').textContent = `${MONTH_NAMES_PT[state.selectedMonth]} ${state.selectedYear}`;
 
     const hasSamples = state.transactions.some((tx) => tx.isSample);
     $('#sample-banner').classList.toggle('hidden', !hasSamples);
 
+    renderAccountCard();
+
     const monthTxs = getMonthTransactions();
-    const total = monthTxs.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+    const debitTxs = monthTxs.filter((tx) => tx.type !== 'credit');
+    const creditTxs = monthTxs.filter((tx) => tx.type === 'credit');
+
+    const total = debitTxs.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+    const totalIncome = creditTxs.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+    const netBalance = Math.round((totalIncome - total) * 100) / 100;
 
     $('#month-total').textContent = formatEuro(total);
-    $('#month-tx-count').textContent = `${monthTxs.length} ${monthTxs.length === 1 ? 'gasto' : 'gastos'}`;
+    $('#month-tx-count').textContent = `${debitTxs.length} ${debitTxs.length === 1 ? 'gasto' : 'gastos'}`;
+
+    $('#month-income').textContent = `+${formatEuro(totalIncome)}`;
+    const netEl = $('#month-net');
+    netEl.textContent = formatSignedEuro(netBalance, true);
+    netEl.classList.toggle('pos', netBalance > 0);
+    netEl.classList.toggle('neg', netBalance < 0);
 
     const goal = state.monthlyGoal || 800;
     const pct = Math.round((total / goal) * 100);
@@ -496,7 +622,7 @@
       remainingEl.textContent = `Excedido em ${formatEuro(total - goal)}`;
     }
 
-    renderChart(monthTxs, total);
+    renderChart(debitTxs, total);
 
     const filterBar = $('#filter-bar');
     if (state.categoryFilter) {
@@ -526,8 +652,10 @@
 
     txList.innerHTML = displayed
       .map((tx) => {
-        const catObj = CATEGORY_MAP[tx.category] || CATEGORY_MAP.Outros;
-        const isPending = tx.category === PENDING_CATEGORY;
+        const isCredit = tx.type === 'credit';
+        const catObj = CATEGORY_MAP[tx.category] || (isCredit ? CATEGORY_MAP[INCOME_CATEGORY] : CATEGORY_MAP.Outros);
+        const isPending = !isCredit && tx.category === PENDING_CATEGORY;
+        const tagClass = isCredit ? 'credit' : isPending ? 'pending' : '';
         return `
           <article class="tx-card" data-tx-id="${tx.id}">
             <div class="tx-icon" aria-hidden="true">${catObj.icon}</div>
@@ -535,11 +663,11 @@
               <div class="tx-desc" title="${escapeHTML(tx.description)}">${escapeHTML(tx.description)}</div>
               <div class="tx-meta">
                 <span class="tabular-nums">${formatDatePT(tx.date)}</span>
-                <span class="tx-cat-tag ${isPending ? 'pending' : ''}">${escapeHTML(catObj.label)}</span>
+                <span class="tx-cat-tag ${tagClass}">${escapeHTML(catObj.label)}</span>
               </div>
             </div>
             <div class="tx-right">
-              <div class="tx-amount tabular-nums">-${formatEuro(tx.amount)}</div>
+              <div class="tx-amount ${isCredit ? 'credit' : ''} tabular-nums">${isCredit ? '+' : '-'}${formatEuro(tx.amount)}</div>
               <div class="tx-actions">
                 <button type="button" class="tx-action-btn edit" data-action="edit" data-id="${tx.id}" aria-label="Editar lançamento" title="Editar">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -681,7 +809,7 @@
   // ==================== RENDERING: TRIAGEM (INBOX) ====================
   function renderTriagem() {
     const pending = state.transactions
-      .filter((tx) => tx.category === PENDING_CATEGORY)
+      .filter((tx) => tx.type !== 'credit' && tx.category === PENDING_CATEGORY)
       .sort((a, b) => (a.date < b.date ? 1 : -1));
 
     const badge = $('#nav-triage-badge');
@@ -759,7 +887,7 @@
     if (createRule && cleanKw.length >= 2) {
       addOrUpdateRule(cleanKw, category);
       for (const other of state.transactions) {
-        if (other.id !== tx.id && other.category === PENDING_CATEGORY) {
+        if (other.id !== tx.id && other.type !== 'credit' && other.category === PENDING_CATEGORY) {
           const matched = matchRule(other.description, [{ keyword: cleanKw, category }]);
           if (matched) {
             other.category = category;
@@ -833,9 +961,10 @@
   function exportBackupJSON() {
     const payload = {
       app: 'ExtratoLimpo',
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       monthlyGoal: state.monthlyGoal,
+      account: state.account,
       rules: state.rules,
       transactions: state.transactions
     };
@@ -857,6 +986,13 @@
       state.transactions = data.transactions;
       state.rules = data.rules;
       if (data.monthlyGoal) state.monthlyGoal = Number(data.monthlyGoal) || 800;
+      if (data.account) {
+        state.account = {
+          creditLimit: Math.max(0, Number(data.account.creditLimit) || 0),
+          accountingBalance: Number(data.account.accountingBalance) || 0,
+          pendingHolds: Math.max(0, Number(data.account.pendingHolds) || 0)
+        };
+      }
       saveState();
       renderAll();
       showToast(`Backup restaurado (${state.transactions.length} lançamentos).`, 'success');
@@ -885,24 +1021,54 @@
     $(`#${id}`).classList.add('hidden');
   }
 
+  function setTransactionTypeUI(type) {
+    const isCredit = type === 'credit';
+    $('#tx-type').value = isCredit ? 'credit' : 'debit';
+    $('#btn-type-debit').classList.toggle('active', !isCredit);
+    $('#btn-type-credit').classList.toggle('active', isCredit);
+    $('#tx-category-field').classList.toggle('hidden', isCredit);
+  }
+
   function openTransactionModal(tx = null) {
     if (tx) {
+      const isCredit = tx.type === 'credit';
       $('#modal-tx-title').textContent = 'Editar Lançamento';
       $('#tx-id').value = tx.id;
       $('#tx-amount').value = Number(tx.amount).toFixed(2);
       $('#tx-description').value = tx.description;
       $('#tx-date').value = tx.date;
-      $('#tx-category').value = CATEGORY_MAP[tx.category] && tx.category !== PENDING_CATEGORY ? tx.category : 'Outros';
+      $('#tx-category').value = CATEGORY_MAP[tx.category] && tx.category !== PENDING_CATEGORY && tx.category !== INCOME_CATEGORY ? tx.category : 'Outros';
+      setTransactionTypeUI(isCredit ? 'credit' : 'debit');
     } else {
-      $('#modal-tx-title').textContent = 'Novo Gasto Manual';
+      $('#modal-tx-title').textContent = 'Novo Movimento Manual';
       $('#tx-id').value = '';
       $('#tx-amount').value = '';
       $('#tx-description').value = '';
       $('#tx-date').value = todayISO();
       $('#tx-category').value = 'Alimentação';
+      setTransactionTypeUI('debit');
     }
     openModal('modal-transaction');
     setTimeout(() => $('#tx-amount').focus(), 60);
+  }
+
+  function updateAccountModalPreview() {
+    const pos = computeAccountPosition({
+      creditLimit: Number($('#acc-limit-input').value) || 0,
+      accountingBalance: Number($('#acc-accounting-input').value) || 0,
+      pendingHolds: Number($('#acc-holds-input').value) || 0
+    });
+    $('#acc-prev-owed').textContent = formatEuro(pos.owedToBank);
+    $('#acc-prev-auth').textContent = formatSignedEuro(pos.authorizedBalance);
+  }
+
+  function openAccountModal() {
+    $('#acc-limit-input').value = Number(state.account.creditLimit).toFixed(2);
+    $('#acc-accounting-input').value = Number(state.account.accountingBalance).toFixed(2);
+    $('#acc-holds-input').value = Number(state.account.pendingHolds).toFixed(2);
+    updateAccountModalPreview();
+    openModal('modal-account');
+    setTimeout(() => $('#acc-limit-input').focus(), 60);
   }
 
   function switchTab(tabName) {
@@ -1030,40 +1196,68 @@
       }
     });
 
+    // Account Position Modal
+    $('#btn-edit-account').addEventListener('click', openAccountModal);
+    $('#btn-settings-account').addEventListener('click', openAccountModal);
+    ['#acc-limit-input', '#acc-accounting-input', '#acc-holds-input'].forEach((sel) => {
+      $(sel).addEventListener('input', updateAccountModalPreview);
+    });
+
+    $('#form-account').addEventListener('submit', (e) => {
+      e.preventDefault();
+      state.account = {
+        creditLimit: Math.max(0, Number($('#acc-limit-input').value) || 0),
+        accountingBalance: Number($('#acc-accounting-input').value) || 0,
+        pendingHolds: Math.max(0, Number($('#acc-holds-input').value) || 0)
+      };
+      saveState();
+      closeModal('modal-account');
+      renderAccountCard();
+      showToast('Posição da conta atualizada.', 'success');
+    });
+
+    // FAB Manual Entry & Type Toggle
     $('#fab-add').addEventListener('click', () => openTransactionModal(null));
+    $('#btn-type-debit').addEventListener('click', () => setTransactionTypeUI('debit'));
+    $('#btn-type-credit').addEventListener('click', () => setTransactionTypeUI('credit'));
 
     $('#form-transaction').addEventListener('submit', (e) => {
       e.preventDefault();
       const id = $('#tx-id').value;
+      const type = $('#tx-type').value === 'credit' ? 'credit' : 'debit';
       const amount = Math.round(Math.abs(Number($('#tx-amount').value)) * 100) / 100;
       const description = $('#tx-description').value.trim();
       const date = $('#tx-date').value;
-      const category = $('#tx-category').value;
+      const category = type === 'credit' ? INCOME_CATEGORY : $('#tx-category').value;
 
       if (!amount || !description || !date) {
         showToast('Preencha todos os campos.', 'error');
         return;
       }
 
+      const hashSeed = type === 'credit' ? `cr:${description}` : description;
+
       if (id) {
         const existing = state.transactions.find((t) => t.id === id);
         if (existing) {
+          existing.type = type;
           existing.amount = amount;
           existing.description = description;
           existing.date = date;
           existing.category = category;
-          existing.hash = generateTxHash(date, amount, description);
+          existing.hash = generateTxHash(date, amount, hashSeed);
         }
         showToast('Lançamento atualizado.', 'success');
       } else {
         const newTx = {
           id: generateId(),
+          type,
           date,
           description,
           rawDescription: description,
           amount,
           category,
-          hash: generateTxHash(date, amount, description),
+          hash: generateTxHash(date, amount, hashSeed),
           isSample: false
         };
         state.transactions.push(newTx);
@@ -1071,7 +1265,7 @@
         const [y, m] = date.split('-').map(Number);
         state.selectedYear = y;
         state.selectedMonth = m - 1;
-        showToast('Gasto manual adicionado.', 'success');
+        showToast(type === 'credit' ? 'Entrada adicionada.' : 'Gasto manual adicionado.', 'success');
       }
 
       saveState();
@@ -1117,7 +1311,7 @@
       addOrUpdateRule(kw, cat);
       let updated = 0;
       for (const tx of state.transactions) {
-        if (tx.category === PENDING_CATEGORY && matchRule(tx.description, [{ keyword: kw, category: cat }])) {
+        if (tx.type !== 'credit' && tx.category === PENDING_CATEGORY && matchRule(tx.description, [{ keyword: kw, category: cat }])) {
           tx.category = cat;
           updated++;
         }

@@ -105,4 +105,28 @@ test.describe('ExtratoLimpo PWA — End-to-End', () => {
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toMatch(/^extratolimpo-\d{4}-\d{2}-\d{2}\.csv$/);
   });
+
+  test('configures Account Position (limit, accounting, holds) and logs manual income', async ({ page }) => {
+    await page.click('#btn-edit-account');
+    await expect(page.locator('#modal-account')).toBeVisible();
+    await page.fill('#acc-limit-input', '1900');
+    await page.fill('#acc-accounting-input', '-1265.97');
+    await page.fill('#acc-holds-input', '99.19');
+    await expect(page.locator('#acc-prev-owed')).toHaveText('1365,16\u00A0€');
+    await expect(page.locator('#acc-prev-auth')).toHaveText('534,84\u00A0€');
+    await page.click('#form-account button[type="submit"]');
+
+    await expect(page.locator('#acc-owed-val')).toHaveText('1365,16\u00A0€');
+    await expect(page.locator('#acc-authorized-val')).toHaveText('534,84\u00A0€');
+
+    // Add manual income via FAB (+)
+    await page.click('#fab-add');
+    await page.click('#btn-type-credit');
+    await page.fill('#tx-amount', '500');
+    await page.fill('#tx-description', 'Transferência recebida');
+    await page.click('#btn-save-tx');
+
+    await expect(page.locator('#month-income')).toHaveText('+500,00\u00A0€');
+    await expect(page.locator('#month-total')).toHaveText('175,75\u00A0€');
+  });
 });

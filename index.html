@@ -73,7 +73,30 @@
           <button type="button" class="btn-ghost-sm" id="btn-clear-samples">Limpar exemplos</button>
         </div>
 
-        <!-- Hero Card: Total + Goal + Doughnut -->
+        <!-- Account Position Card (Quanto Devo ao Banco + Saldo Autorizado) -->
+        <div class="card account-card" id="account-card">
+          <div class="account-head">
+            <span class="label-muted">Posição da Conta (Banco)</span>
+            <button type="button" class="btn-link-sm" id="btn-edit-account">Configurar</button>
+          </div>
+          <div class="account-grid">
+            <div class="account-metric">
+              <span class="account-metric-label">Quanto devo</span>
+              <div class="account-metric-val danger tabular-nums" id="acc-owed-val">0,00 €</div>
+              <span class="account-metric-sub tabular-nums" id="acc-accounting-sub">Contab.: 0,00 €</span>
+            </div>
+            <div class="account-metric account-metric-right">
+              <span class="account-metric-label">Saldo autorizado</span>
+              <div class="account-metric-val accent tabular-nums" id="acc-authorized-val">1.900,00 €</div>
+              <span class="account-metric-sub tabular-nums" id="acc-limit-sub">Limite: 1.900,00 € · Cativo: 0,00 €</span>
+            </div>
+          </div>
+          <div class="progress-track account-progress" aria-label="Uso do limite de crédito">
+            <div class="progress-fill" id="acc-limit-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <!-- Hero Card: Total + Entradas/Balanço + Goal + Doughnut -->
         <div class="card hero-card">
           <div class="hero-top">
             <div>
@@ -81,6 +104,17 @@
               <div class="hero-amount tabular-nums" id="month-total">0,00 €</div>
             </div>
             <div class="hero-count-pill tabular-nums" id="month-tx-count">0 gastos</div>
+          </div>
+
+          <div class="cashflow-row tabular-nums" id="cashflow-row">
+            <div class="cashflow-pill">
+              <span class="cashflow-label">Entradas</span>
+              <strong class="cashflow-in" id="month-income">+0,00 €</strong>
+            </div>
+            <div class="cashflow-pill">
+              <span class="cashflow-label">Balanço</span>
+              <strong class="cashflow-net" id="month-net">0,00 €</strong>
+            </div>
           </div>
 
           <!-- Monthly Goal Progress -->
@@ -208,6 +242,22 @@
           </div>
 
           <div class="settings-actions">
+            <button type="button" class="action-row" id="btn-settings-account">
+              <div class="action-row-left">
+                <span class="action-icon">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="5" width="20" height="14" rx="2"/>
+                    <line x1="2" y1="10" x2="22" y2="10"/>
+                  </svg>
+                </span>
+                <div>
+                  <div class="action-title">Posição da Conta &amp; Limite</div>
+                  <div class="action-sub">Ajustar limite de crédito, saldo contabilístico e cativo</div>
+                </div>
+              </div>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+
             <button type="button" class="action-row" id="btn-export-csv">
               <div class="action-row-left">
                 <span class="action-icon">
@@ -337,6 +387,11 @@
       </div>
       <form id="form-transaction" class="modal-form">
         <input type="hidden" id="tx-id" />
+        <div class="type-toggle" role="group" aria-label="Tipo de movimento">
+          <button type="button" class="type-btn active" id="btn-type-debit" data-tx-type="debit">Gasto (-)</button>
+          <button type="button" class="type-btn" id="btn-type-credit" data-tx-type="credit">Entrada (+)</button>
+        </div>
+        <input type="hidden" id="tx-type" value="debit" />
         <div class="field">
           <label for="tx-amount">Valor (€)</label>
           <input type="number" id="tx-amount" class="input input-lg tabular-nums" step="0.01" min="0.01" placeholder="0,00" inputmode="decimal" required />
@@ -350,7 +405,7 @@
             <label for="tx-date">Data</label>
             <input type="date" id="tx-date" class="input" required />
           </div>
-          <div class="field">
+          <div class="field" id="tx-category-field">
             <label for="tx-category">Categoria</label>
             <select id="tx-category" class="input select-input"></select>
           </div>
@@ -358,6 +413,45 @@
         <div class="modal-actions">
           <button type="button" class="btn-secondary" data-close-modal="modal-transaction">Cancelar</button>
           <button type="submit" class="btn-primary" id="btn-save-tx">Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: ACCOUNT POSITION (LIMIT / BALANCES) ==================== -->
+  <div class="modal-overlay hidden" id="modal-account" role="dialog" aria-modal="true" aria-labelledby="modal-account-title">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <div>
+          <h3 id="modal-account-title">Posição da Conta (Banco)</h3>
+          <span class="label-muted">Ajuste conforme o app do Novo Banco</span>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="modal-account" aria-label="Fechar">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <form id="form-account" class="modal-form">
+        <div class="field">
+          <label for="acc-limit-input">Limite de Crédito / Descoberto (€)</label>
+          <input type="number" id="acc-limit-input" class="input tabular-nums" step="0.01" min="0" placeholder="1900.00" inputmode="decimal" required />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="acc-accounting-input">Saldo Contabilístico (€)</label>
+            <input type="number" id="acc-accounting-input" class="input tabular-nums" step="0.01" placeholder="-1265.97" inputmode="decimal" required />
+          </div>
+          <div class="field">
+            <label for="acc-holds-input">Saldo Cativo (€)</label>
+            <input type="number" id="acc-holds-input" class="input tabular-nums" step="0.01" min="0" placeholder="99.19" inputmode="decimal" required />
+          </div>
+        </div>
+        <div class="account-preview-box tabular-nums" id="acc-modal-preview">
+          <span>Quanto deve: <strong id="acc-prev-owed">0,00 €</strong></span>
+          <span>Saldo autorizado: <strong id="acc-prev-auth">0,00 €</strong></span>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" data-close-modal="modal-account">Cancelar</button>
+          <button type="submit" class="btn-primary">Guardar</button>
         </div>
       </form>
     </div>
@@ -432,6 +526,11 @@
         <span class="summary-chip summary-chip-warn tabular-nums" id="import-pending-count">0 p/ triagem</span>
       </div>
       <div class="import-totals-bar hidden tabular-nums" id="import-totals-bar"></div>
+      <div class="import-recon-bar hidden tabular-nums" id="import-recon-bar"></div>
+      <label class="checkbox-row import-sync-row hidden" id="import-sync-row">
+        <input type="checkbox" id="import-sync-account" checked />
+        <span id="import-sync-label">Atualizar Posição da Conta com os saldos do PDF</span>
+      </label>
 
       <!-- Preview Rows -->
       <div class="import-preview-list" id="import-preview-list"></div>
