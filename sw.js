@@ -1,14 +1,14 @@
-const CACHE_NAME = 'extratolimpo-v13';
+const CACHE_NAME = 'extratolimpo-v14';
 
 const CORE_ASSETS = [
   './',
   './index.html',
-  './styles.css',
-  './engine.js',
-  './app.js',
-  './firebase-sync.js',
+  './styles.css?v=14',
+  './engine.js?v=14',
+  './app.js?v=14',
+  './firebase-sync.js?v=14',
   './firebase-applet-config.json',
-  './manifest.json',
+  './manifest.json?v=14',
   './icons/icon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png'
@@ -43,7 +43,8 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Cache-first strategy for static assets; network-only for Firebase Auth/Firestore APIs
+// Network-first for same-origin app shell (prevents stale HTML/CSS mismatch);
+// Cache-first for external CDN assets; Network-only for Firebase Auth/Firestore APIs.
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -51,6 +52,31 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
   if (NETWORK_ONLY_HOSTS.some((h) => url.hostname === h || url.hostname.endsWith('.' + h))) {
+    return;
+  }
+
+  const isSameOrigin = url.origin === self.location.origin;
+
+  if (isSameOrigin) {
+    event.respondWith(
+      fetch(request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const responseToCache = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(request, responseToCache).catch(() => {});
+            });
+          }
+          return networkResponse;
+        })
+        .catch(() =>
+          caches.match(request).then((cached) => {
+            if (cached) return cached;
+            if (request.mode === 'navigate') return caches.match('./index.html');
+            return new Response('Offline', { status: 503, statusText: 'Offline' });
+          })
+        )
+    );
     return;
   }
 
@@ -73,15 +99,7 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResponse;
         })
-        .catch(() => {
-          if (request.mode === 'navigate') {
-            return caches.match('./index.html');
-          }
-          return new Response('Offline', {
-            status: 503,
-            statusText: 'Offline'
-          });
-        });
+        .catch(() => new Response('Offline', { status: 503, statusText: 'Offline' }));
     })
   );
 });
