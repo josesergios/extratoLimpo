@@ -1,4 +1,4 @@
-const CACHE_NAME = 'extratolimpo-v4';
+const CACHE_NAME = 'extratolimpo-v5';
 
 const CORE_ASSETS = [
   './',

@@ -509,14 +509,17 @@
             continue;
           }
 
-          // Extract numeric tokens with their X positions from the row items
+          // Extract ALL numeric tokens with their approximate X positions,
+          // even if a preceding text chunk (e.g. "Adc 42677175874 61,38") shares the same PDF text run.
           const moneyItems = [];
           for (const it of row.items) {
-            const trimmed = it.str.trim();
-            if (/^(?:-?\d{1,3}(?:\.\d{3})*,\d{2}-?|-?\d+,\d{2}-?)$/.test(trimmed)) {
-              const val = parseEuroNumber(trimmed);
+            const matches = [...it.str.matchAll(PDF_AMOUNT_TOKEN_RE)];
+            for (const tok of matches) {
+              const val = parseEuroNumber(tok[0]);
               if (!isNaN(val)) {
-                moneyItems.push({ x: it.x, str: trimmed, val });
+                // Approximate X offset if token appears after prefix text inside the same run
+                const approxX = it.x + tok.index * 4.5;
+                moneyItems.push({ x: approxX, rawX: it.x, str: tok[0], val });
               }
             }
           }
@@ -530,41 +533,42 @@
           let isCredit = false;
           let currSaldo = null;
 
-          if (colBounds && colBounds.creditX !== null) {
-            // Exact Novo Banco column geometry: Débito | Crédito | Saldo
-            const debitCreditMid = (colBounds.debitX + colBounds.creditX) / 2;
-            const creditSaldoMid = (colBounds.creditX + colBounds.saldoX) / 2;
-            const descDebitCutoff = colBounds.descX + 20;
-
-            for (const m of moneyItems) {
-              if (m.x >= creditSaldoMid) {
-                currSaldo = m.val;
-              } else if (m.x >= debitCreditMid) {
-                isCredit = true;
-              } else if (m.x >= descDebitCutoff) {
-                debitVal = Math.abs(m.val);
-              }
-            }
-          } else if (moneyItems.length >= 2) {
-            // Fallback without column header: [amount, saldo]
+          if (moneyItems.length >= 2) {
             currSaldo = moneyItems[moneyItems.length - 1].val;
             const candidate = moneyItems[moneyItems.length - 2];
 
-            if (candidate.val < 0) {
-              debitVal = Math.abs(candidate.val);
-            } else if (prevSaldo !== null && currSaldo !== null) {
-              // Verify direction via saldo delta (debit lowers saldo, credit raises saldo)
-              const diff = Math.round((prevSaldo - currSaldo) * 100);
+            // 1) Primary mathematical oracle: compare previous Saldo vs current Saldo
+            //    Debit lowers saldo (prev - curr === +amount); Credit raises saldo (prev - curr === -amount).
+            let decidedBySaldo = false;
+            if (prevSaldo !== null && currSaldo !== null) {
+              const diffCents = Math.round((prevSaldo - currSaldo) * 100);
               const amtCents = Math.round(Math.abs(candidate.val) * 100);
-              if (Math.abs(diff - amtCents) <= 2) {
+              if (amtCents > 0 && Math.abs(diffCents - amtCents) <= 2) {
                 debitVal = Math.abs(candidate.val);
-              } else if (Math.abs(diff + amtCents) <= 2) {
+                decidedBySaldo = true;
+              } else if (amtCents > 0 && Math.abs(diffCents + amtCents) <= 2) {
                 isCredit = true;
+                decidedBySaldo = true;
+              }
+            }
+
+            // 2) Secondary oracle: X-coordinate column geometry (Débito | Crédito | Saldo)
+            if (!decidedBySaldo) {
+              if (colBounds && colBounds.creditX !== null) {
+                const debitCreditMid = (colBounds.debitX + colBounds.creditX) / 2;
+                const creditSaldoMid = (colBounds.creditX + colBounds.saldoX) / 2;
+                if (candidate.x >= debitCreditMid && candidate.x < creditSaldoMid) {
+                  isCredit = true;
+                } else {
+                  debitVal = Math.abs(candidate.val);
+                }
+              } else if (candidate.val < 0) {
+                debitVal = Math.abs(candidate.val);
               } else if (!PDF_CREDIT_HINT_RE.test(normLine)) {
                 debitVal = Math.abs(candidate.val);
+              } else {
+                isCredit = true;
               }
-            } else if (!PDF_CREDIT_HINT_RE.test(normLine)) {
-              debitVal = Math.abs(candidate.val);
             }
           } else {
             const single = moneyItems[0];
@@ -582,22 +586,15 @@
             continue;
           }
 
-          // Collect description text items (items between date columns and numeric columns)
-          let descParts = [];
-          if (colBounds) {
-            const descStartX = colBounds.descX - 15;
-            const descEndX = colBounds.debitX - 25;
-            descParts = row.items
-              .filter((it) => it.x >= descStartX && it.x < descEndX)
-              .map((it) => it.str);
-          }
-
-          let rawDesc = descParts.join(' ').replace(/\s+/g, ' ').trim();
-          if (!rawDesc) {
-            // Fallback string slice before the first money token in rest
-            const rest = dateMatch[3];
-            const firstMoney = rest.match(PDF_AMOUNT_TOKEN_RE);
-            rawDesc = firstMoney ? rest.slice(0, rest.indexOf(firstMoney[0])).trim() : rest.trim();
+          // Extract full description from dateMatch[3] up to the transaction amount token
+          // (never slice by centered "Descritivo" header X, which would chop the left half of descriptions!)
+          const rest = dateMatch[3];
+          const restMoney = [...rest.matchAll(PDF_AMOUNT_TOKEN_RE)];
+          let rawDesc = rest.trim();
+          if (restMoney.length >= 2) {
+            rawDesc = rest.slice(0, restMoney[restMoney.length - 2].index).trim();
+          } else if (restMoney.length === 1) {
+            rawDesc = rest.slice(0, restMoney[0].index).trim();
           }
 
           if (!rawDesc || rawDesc.length < 2) {

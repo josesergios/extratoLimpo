@@ -354,6 +354,32 @@
     $('#import-pending-count').textContent = `${pendingCount} p/ triagem`;
     $('#btn-confirm-import').disabled = selectedNew.length === 0;
 
+    const totalsBar = $('#import-totals-bar');
+    if (selectedNew.length > 0) {
+      const grandTotal = selectedNew.reduce((s, c) => s + (Number(c.amount) || 0), 0);
+      const byMonth = new Map();
+      for (const c of selectedNew) {
+        const key = (c.date || '').slice(0, 7);
+        byMonth.set(key, (byMonth.get(key) || 0) + (Number(c.amount) || 0));
+      }
+      const monthParts = [...byMonth.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([ym, sum]) => {
+          const [y, m] = ym.split('-').map(Number);
+          const shortMonth = (MONTH_NAMES_PT[(m || 1) - 1] || '').slice(0, 3);
+          return `<span>${shortMonth} ${y}: <strong>${formatEuro(sum)}</strong></span>`;
+        });
+
+      totalsBar.innerHTML = `
+        <span>Total a importar: <strong>${formatEuro(grandTotal)}</strong></span>
+        ${monthParts.length > 1 ? `<div class="import-month-pills">${monthParts.join(' · ')}</div>` : ''}
+      `;
+      totalsBar.classList.remove('hidden');
+    } else {
+      totalsBar.classList.add('hidden');
+      totalsBar.innerHTML = '';
+    }
+
     if (candidates.length === 0) {
       list.innerHTML = `<div class="empty-state" style="padding:20px"><p>Nenhuma transação de débito detetada com este mapeamento. Ajuste as colunas ou o tipo de valores acima.</p></div>`;
       return;
@@ -578,11 +604,12 @@
       .map((e) => {
         const isActive = state.categoryFilter === e.catId;
         const isDimmed = state.categoryFilter && !isActive;
+        const shortLabel = e.catId === PENDING_CATEGORY ? 'Pendente' : e.meta.label;
         return `
           <button type="button" class="legend-item ${isActive ? 'active' : ''} ${isDimmed ? 'dimmed' : ''}" data-filter-cat="${escapeHTML(e.catId)}">
             <span class="legend-left">
               <span class="legend-dot" style="background:${e.meta.color}"></span>
-              <span class="legend-name">${escapeHTML(e.meta.label)}</span>
+              <span class="legend-name">${escapeHTML(shortLabel)}</span>
             </span>
             <span class="legend-val tabular-nums">${formatEuro(e.sum)}</span>
           </button>

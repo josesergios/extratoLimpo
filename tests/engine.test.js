@@ -199,12 +199,12 @@ describe('PDF line parser (Novo Banco PT patterns)', () => {
       ...row(40, [[430, 'Extrato Integrado nº 12/2026'], [520, 'Página 1|8']])
     ];
 
-    // Column X geometry matching Novo Banco Extrato Integrado:
-    // Data=30, DataValor=75, Descritivo=120, Débito=365, Crédito=445, Saldo=520
+    // Column X geometry matching real Novo Banco Extrato Integrado:
+    // Note: "Descritivo" header is CENTERED (x=220) while row descriptions start at x=120!
     const page2 = [
       ...row(780, [[30, 'MOVIMENTOS DE CONTA']]),
       ...row(755, [[30, 'CONTA 100% DUPLA VANTAGEM DO nº 0000 de 05.11.2026 a 05.12.2026']]),
-      ...row(735, [[30, 'Data'], [75, 'Data Valor'], [120, 'Descritivo'], [365, 'Débito'], [445, 'Crédito'], [520, 'Saldo (Euros)']]),
+      ...row(735, [[30, 'Data'], [75, 'Data Valor'], [220, 'Descritivo'], [365, 'Débito'], [445, 'Crédito'], [520, 'Saldo (Euros)']]),
       ...row(715, [[30, '05.11.26'], [120, 'SALDO ANTERIOR'], [520, '-988,58']]),
 
       // Two identical 0,30 purchases on the same day (must BOTH be imported, not dropped!)
@@ -217,7 +217,7 @@ describe('PDF line parser (Novo Banco PT patterns)', () => {
       ...row(640, [[30, '06.11.26'], [75, '04.11.26'], [120, 'Compra Mb Cartão ****171* Intermarche'], [375, '24,51'], [520, '-1.013,69']]),
       ...row(629, [[120, 'Trofa']]),
 
-      // Crédito (Estorno) -> must be ignored via Crédito column X-coordinate
+      // Crédito (Estorno) -> must be ignored via saldo delta & Crédito column
       ...row(612, [[30, '10.11.26'], [75, '10.11.26'], [120, 'Estorno Compra Cartão **** 207* A Super 2000'], [455, '0,75'], [520, '-1.012,94']]),
       ...row(601, [[120, 'Sao Cosm']]),
 
@@ -228,8 +228,8 @@ describe('PDF line parser (Novo Banco PT patterns)', () => {
       ...row(564, [[30, '12.11.26'], [75, '10.11.26'], [120, 'Compra Mb Cartão ****171* Pingo Doce'], [375, '32,95'], [520, '-781,74']]),
       ...row(553, [[120, 'Edf Europ']]),
 
-      // Cobrança Sdd Meo, Sa -> Casa
-      ...row(536, [[30, '04.12.26'], [75, '04.12.26'], [120, 'Cobrança Sdd Meo, Sa Adc 42677175874'], [375, '61,38'], [520, '-843,12']]),
+      // Cobrança Sdd Meo, Sa with Adc code touching 61,38 in the same text run -> Casa!
+      ...row(536, [[30, '04.12.26'], [75, '04.12.26'], [120, 'Cobrança Sdd Meo, Sa'], [290, 'Adc 42677175874 61,38'], [520, '-843,12']]),
 
       // Crédito (Transferencia Imediata Cartao Visa) -> must be ignored
       ...row(518, [[30, '04.12.26'], [75, '04.12.26'], [120, 'Transferencia Imediata Cartao Visa'], [455, '1,40'], [520, '-841,72']]),
