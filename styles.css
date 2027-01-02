@@ -2083,3 +2083,92 @@ select:focus-visible {
   background: rgba(16, 185, 129, 0.28);
 }
 
+/* ==========================================================================
+   Desktop / Website Responsive Layout (>= 768px)
+   ========================================================================== */
+
+@media (min-width: 768px) {
+  .app-shell {
+    max-width: 1180px;
+    border-left: none;
+    border-right: none;
+    box-shadow: none;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .app-header {
+    order: 1;
+    padding: 16px 28px;
+  }
+
+  .bottom-nav {
+    order: 2;
+    position: sticky;
+    top: var(--header-height);
+    bottom: auto;
+    left: auto;
+    transform: none;
+    max-width: 100%;
+    height: 52px;
+    padding: 0 28px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-top: none;
+    border-bottom: 1px solid var(--border);
+    z-index: 35;
+  }
+
+  .nav-item {
+    flex-direction: row;
+    gap: 8px;
+    height: 36px;
+    padding: 0 16px;
+    border-radius: var(--radius-pill);
+    font-size: 13px;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+
+  .nav-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-primary);
+  }
+
+  .nav-item.active {
+    background: rgba(16, 185, 129, 0.14);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.35);
+  }
+
+  .nav-badge {
+    position: static;
+    margin-left: 2px;
+    border: none;
+  }
+
+  .app-main {
+    order: 3;
+    padding: 24px 28px 64px;
+  }
+
+  .fab {
+    right: max(28px, calc(50% - 562px));
+    bottom: 28px;
+  }
+
+  .modal-sheet {
+    max-width: 540px;
+  }
+
+  .toast-container {
+    bottom: 28px;
+    right: 28px;
+    left: auto;
+    transform: none;
+    max-width: 380px;
+  }
+}
+
+

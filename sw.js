@@ -1,9 +1,9 @@
-const CACHE_NAME = 'extratolimpo-v16';
+const CACHE_NAME = 'extratolimpo-v17';
 
 const CORE_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=16',
+  './styles.css?v=17',
   './engine.js?v=16',
   './app.js?v=16',
   './firebase-sync.js?v=16',
